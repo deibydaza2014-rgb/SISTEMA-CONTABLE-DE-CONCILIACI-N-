@@ -466,7 +466,7 @@ class ReconcilerCore:
         # 1. Detección y clasificación SEPARADA de Gastos Bancarios, Retenciones e Intereses (Amarillo) - Sin mezclar ningún concepto
         for t in self.extracto_txs:
             d_u = t.desc.upper()
-            if any(k in d_u for k in ['4X1000', '4X1.000', 'GRAVAMEN A LOS MOVIMIENTOS FINANCIEROS']):
+            if any(k in d_u for k in ['4X1000', '4X1.000', 'GRAVAMEN A LOS MOVIMIENTOS FINANCIEROS', 'GRAVAMEN MOVIMIENTO FINANCIERO', 'GRAVAMEN MOVIMIENTOS FINANCIEROS', 'GRAVAMEN FINANCIERO']):
                 t.conciliado = True; t.color = "AMARILLO"; t.subcategoria = "GMF"
                 t.via_cruce = "GMF 4x1000"
                 t.comprobante = "Extracto Bancario"
@@ -2480,6 +2480,31 @@ SPA_HTML = """<!DOCTYPE html>
         var pendNonCom = [];
         data.partidas_pendientes.forEach(function(p) {
             var du = (p.desc || "").trim().toUpperCase();
+            var esGmfPend = (
+                du.includes("4X1000") ||
+                du.includes("4X1.000") ||
+                du.includes("GRAVAMEN A LOS MOVIMIENTOS FINANCIEROS") ||
+                du.includes("GRAVAMEN MOVIMIENTO FINANCIERO") ||
+                du.includes("GRAVAMEN MOVIMIENTOS FINANCIEROS") ||
+                du.includes("GRAVAMEN FINANCIERO")
+            );
+            if (esGmfPend) {
+                changed = true;
+                var gbGmf = Object.assign({}, p, {
+                    conciliado: true,
+                    color: "AMARILLO",
+                    subcategoria: "GMF",
+                    via_cruce: "GMF 4x1000",
+                    comprobante: "Extracto Bancario",
+                    tercero: "ENTIDAD FINANCIERA",
+                    soporte: "Impuesto Gravamen a los Movimientos Financieros (4x1000)",
+                    cuenta_puc: "53051501 Gasto GMF 4x1000",
+                    diagnostico: "Movimiento de GMF 4x1000 (si es Abono/Ingreso resta al gasto del mes).",
+                    protocolo: "Causar en cuenta 53051501 (Gasto GMF 4x1000) por separado."
+                });
+                data.gastos_bancarios.push(gbGmf);
+                return;
+            }
             var esComisionServicio = (
                 du.includes("SERVICIO PAGO A OTROS BANCOS") ||
                 du.includes("SERVICIO PAGO A PROVEEDORES") ||
@@ -2923,7 +2948,7 @@ SPA_HTML = """<!DOCTYPE html>
         // Normalizar y separar gastos bancarios, retenciones e intereses (incluso para meses ya guardados antes)
         (data.gastos_bancarios || []).forEach(function(g){
             var du = (g.desc || "").toUpperCase();
-            if (du.includes("4X1000") || du.includes("4X1.000") || du.includes("GRAVAMEN A LOS MOVIMIENTOS FINANCIEROS")) {
+            if (du.includes("4X1000") || du.includes("4X1.000") || du.includes("GRAVAMEN A LOS MOVIMIENTOS FINANCIEROS") || du.includes("GRAVAMEN MOVIMIENTO FINANCIERO") || du.includes("GRAVAMEN MOVIMIENTOS FINANCIEROS") || du.includes("GRAVAMEN FINANCIERO")) {
                 g.subcategoria = "GMF";
                 g.via_cruce = "GMF 4x1000";
                 g.cuenta_puc = "53051501 Gasto GMF 4x1000";
