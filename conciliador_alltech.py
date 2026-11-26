@@ -2274,38 +2274,44 @@ SPA_HTML = """<!DOCTYPE html>
             return;
         }
 
-        var formData = new FormData();
-        formData.append("empresa_nombre", currentCompany);
-        formData.append("banco_nombre", currentBank);
-        formData.append("extracto_pdf", fExt);
-        if (f1110) formData.append("auxiliar_bancos_pdf", f1110);
-        if (f13) formData.append("cuentas_13_pdf", f13);
-        if (f2) formData.append("cuentas_2_pdf", f2);
+        function buildFormData() {
+            var fd = new FormData();
+            fd.append("empresa_nombre", currentCompany);
+            fd.append("banco_nombre", currentBank);
+            fd.append("extracto_pdf", fExt);
+            if (f1110) fd.append("auxiliar_bancos_pdf", f1110);
+            if (f13) fd.append("cuentas_13_pdf", f13);
+            if (f2) fd.append("cuentas_2_pdf", f2);
+            return fd;
+        }
 
         var btn = event.target;
-        btn.innerText = "Procesando documentos en memoria...";
+        btn.innerText = "Conectando con servidor y procesando PDFs...";
         btn.disabled = true;
 
         function enviarPeticionProcesar(intento) {
+            if (intento > 1) {
+                btn.innerText = "Despertando servidor en Render y reintentando (" + intento + "/3)...";
+            }
             fetch("/procesar_json", {
                 method: "POST",
-                body: formData
+                body: buildFormData()
             })
             .then(function(res){
                 return res.text().then(function(rawText){
                     if (!rawText || !rawText.trim()) {
-                        if (intento < 2) {
-                            return new Promise(function(resolve){ setTimeout(resolve, 1200); })
+                        if (intento < 3) {
+                            return new Promise(function(resolve){ setTimeout(resolve, 2500); })
                                 .then(function(){ return enviarPeticionProcesar(intento + 1); });
                         }
-                        throw new Error("El servidor tardó demasiado o reinició la conexión (HTTP " + res.status + "). Intenta de nuevo.");
+                        throw new Error("El servidor tardó demasiado o reinició la conexión (HTTP " + res.status + "). Intenta de nuevo en 10 segundos.");
                     }
                     var data;
                     try {
                         data = JSON.parse(rawText);
                     } catch (eJson) {
-                        if (intento < 2) {
-                            return new Promise(function(resolve){ setTimeout(resolve, 1200); })
+                        if (intento < 3) {
+                            return new Promise(function(resolve){ setTimeout(resolve, 2500); })
                                 .then(function(){ return enviarPeticionProcesar(intento + 1); });
                         }
                         throw new Error("Respuesta inesperada del servidor (HTTP " + res.status + ").");
@@ -2328,12 +2334,28 @@ SPA_HTML = """<!DOCTYPE html>
                 goToLayer('layer4');
             })
             .catch(function(err){
+                var msg = (err && err.message) ? err.message : String(err);
+                if (intento < 3 && (msg.toLowerCase().includes("failed to fetch") || msg.toLowerCase().includes("networkerror") || msg.toLowerCase().includes("load failed"))) {
+                    btn.innerText = "Reconectando con Render (intento " + (intento + 1) + "/3)...";
+                    setTimeout(function(){
+                        fetch("/ping").catch(function(){}).then(function(){
+                            enviarPeticionProcesar(intento + 1);
+                        });
+                    }, 3000);
+                    return;
+                }
                 btn.innerText = "EJECUTAR AUDITORÍA Y MOSTRAR PESTAÑAS";
                 btn.disabled = false;
-                alert("Atención al procesar: " + err.message);
+                alert("Atención al procesar: " + msg + "\\n\\nConsejo: Si los PDFs de Cuentas 13 o Cuentas 2 son muy pesados (acumulados de varios meses), expórtalos solo del mes de " + currentMonth + " o haz clic de nuevo una vez Render termine de despertar.");
             });
         }
-        enviarPeticionProcesar(1);
+
+        // Despertar suavemente el servidor antes de subir los 4 PDFs
+        fetch("/ping")
+            .catch(function(){})
+            .then(function(){
+                enviarPeticionProcesar(1);
+            });
     }
 
     function parseFechaStr(fStr) {
@@ -4192,6 +4214,8 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(raw_html)))
             self.end_headers()
             self.wfile.write(raw_html)
+        elif clean_path == '/ping':
+            self._send_json(200, {"ok": True})
         elif clean_path == '/listar_meses':
             saved = load_server_saved_months()
             self._send_json(200, saved)
@@ -4276,6 +4300,7 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
             return
         elif clean_path == '/procesar_json':
             try:
+                import gc
                 content_type = self.headers.get('Content-Type', '')
                 content_length = int(self.headers.get('Content-Length', 0))
                 body_data = self.rfile.read(content_length)
@@ -4290,21 +4315,43 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
                             payload = part.get_payload(decode=True)
                             if payload:
                                 fields[name] = payload
+                del body_data
 
-                empresa = fields.get('empresa_nombre', b'PARMOR SAS').decode('utf-8', errors='ignore').strip() or "PARMOR SAS"
-                banco = fields.get('banco_nombre', b'BANCOLOMBIA').decode('utf-8', errors='ignore').strip() or "BANCOLOMBIA"
-                ext_stream = io.BytesIO(fields['extracto_pdf']) if fields.get('extracto_pdf') else None
-                aux1110_stream = io.BytesIO(fields['auxiliar_bancos_pdf']) if fields.get('auxiliar_bancos_pdf') else None
-                aux13_stream = io.BytesIO(fields['cuentas_13_pdf']) if fields.get('cuentas_13_pdf') else None
-                aux2_stream = io.BytesIO(fields['cuentas_2_pdf']) if fields.get('cuentas_2_pdf') else None
+                empresa = fields.pop('empresa_nombre', b'PARMOR SAS').decode('utf-8', errors='ignore').strip() or "PARMOR SAS"
+                banco = fields.pop('banco_nombre', b'BANCOLOMBIA').decode('utf-8', errors='ignore').strip() or "BANCOLOMBIA"
+                ext_bytes = fields.pop('extracto_pdf', None)
 
-                if ext_stream:
+                if ext_bytes:
+                    ext_stream = io.BytesIO(ext_bytes)
+                    del ext_bytes
                     ext_txs, ext_meta = PDFMemoryParser.parse_extracto(ext_stream)
+                    ext_stream.close()
                     if ext_meta.banco_detectado:
                         banco = ext_meta.banco_detectado
-                    aux1110_recs = PDFMemoryParser.parse_auxiliar(aux1110_stream, "1110", target_bank=banco) if aux1110_stream else []
-                    aux13_recs = PDFMemoryParser.parse_auxiliar(aux13_stream, "13") if aux13_stream else []
-                    aux2_recs = PDFMemoryParser.parse_auxiliar(aux2_stream, "2") if aux2_stream else []
+
+                    b1110 = fields.pop('auxiliar_bancos_pdf', None)
+                    aux1110_recs = []
+                    if b1110:
+                        s1110 = io.BytesIO(b1110); del b1110
+                        aux1110_recs = PDFMemoryParser.parse_auxiliar(s1110, "1110", target_bank=banco)
+                        s1110.close()
+
+                    b13 = fields.pop('cuentas_13_pdf', None)
+                    aux13_recs = []
+                    if b13:
+                        s13 = io.BytesIO(b13); del b13
+                        aux13_recs = PDFMemoryParser.parse_auxiliar(s13, "13")
+                        s13.close()
+
+                    b2 = fields.pop('cuentas_2_pdf', None)
+                    aux2_recs = []
+                    if b2:
+                        s2 = io.BytesIO(b2); del b2
+                        aux2_recs = PDFMemoryParser.parse_auxiliar(s2, "2")
+                        s2.close()
+
+                    fields.clear()
+                    gc.collect()
 
                     rec = ReconcilerCore(ext_txs, aux1110_recs, aux13_recs, aux2_recs)
                     rec.execute(tol_dias=5)
