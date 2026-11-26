@@ -529,7 +529,7 @@ class ReconcilerCore:
                 t.cuenta_puc = "53051502 Cuota de Manejo Bancaria"
                 t.diagnostico = "Cobro periódico por cuota de manejo bancaria."
                 t.protocolo = "Causar en cuenta 53051502 (Cuota de Manejo) por separado."
-            elif any(k in d_u for k in ['COMISION', 'COBRO COMI', 'COBRO TRANSF', 'SERVICIO PAGO A OTROS BANCOS', 'SERVICIO PAGO A PROVEEDORES', 'SERVICIO PAGO DE NOMINA', 'SERVICIO PAGO NOMINA', 'SERVICIO PAGO A TERCEROS', 'SERVICIO PAGO']) and not any(k in d_u for k in ['CUOTA CREDITO', 'CUOTA DE CREDITO', 'PLANILLA']):
+            elif any(k in d_u for k in ['COMISION', 'COBRO COMI', 'COBRO TRANSF', 'COBRO PAGO PROVEEDORES', 'COBRO PAGO OTROS BANCOS', 'COBRO PAGO NOMINA', 'COBRO PAGO', 'SERVICIO PAGO A OTROS BANCOS', 'SERVICIO PAGO A PROVEEDORES', 'SERVICIO PAGO DE NOMINA', 'SERVICIO PAGO NOMINA', 'SERVICIO PAGO A TERCEROS', 'SERVICIO PAGO']) and not any(k in d_u for k in ['CUOTA CREDITO', 'CUOTA DE CREDITO', 'PLANILLA']):
                 t.conciliado = True; t.color = "AMARILLO"; t.subcategoria = "COMISION"
                 t.via_cruce = "Comisión Transaccional"
                 t.comprobante = "Extracto Bancario"
@@ -1191,30 +1191,46 @@ class ReconcilerCore:
                 days_diff = abs((t.fecha_dt - item['fecha_dt']).days) if (t.fecha_dt and item['fecha_dt']) else 15
                 date_penalty = (days_diff / 31.0) * 0.02
 
+                def _norm_txt(s):
+                    s_u = (s or '').upper()
+                    for a_c, b_c in [('Á','A'),('É','E'),('Í','I'),('Ó','O'),('Ú','U'),('Ñ','N')]:
+                        s_u = s_u.replace(a_c, b_c)
+                    return s_u
+
+                d_norm = _norm_txt(d_u)
+                it_ter_norm = _norm_txt(item['tercero'])
+                it_conc_norm = _norm_txt(item['concepto'])
+
                 nit_tercero_name = None
-                for num_tok in re.findall(r'\b(\d{8,11})\b', d_u):
+                for raw_num in re.findall(r'(\d{7,15})', d_norm):
+                    num_tok = raw_num.lstrip('0')
+                    if len(num_tok) < 7:
+                        continue
                     if num_tok in NIT_TERCEROS_MAP:
                         nit_tercero_name = NIT_TERCEROS_MAP[num_tok]
                         break
                     elif num_tok[:9] in NIT_TERCEROS_MAP:
                         nit_tercero_name = NIT_TERCEROS_MAP[num_tok[:9]]
                         break
+                    elif num_tok[:10] in NIT_TERCEROS_MAP:
+                        nit_tercero_name = NIT_TERCEROS_MAP[num_tok[:10]]
+                        break
 
                 name_matched = False
-                if t.tiene_tercero:
-                    if nit_tercero_name and nit_tercero_name != 'PARMOR SAS':
-                        for w_nit in nit_tercero_name.upper().split():
-                            if len(w_nit) >= 4 and w_nit in item['tercero'].upper():
-                                name_matched = True
-                                break
-                    for word in d_u.split():
+                if nit_tercero_name and nit_tercero_name != 'PARMOR SAS':
+                    for w_nit in _norm_txt(nit_tercero_name).split():
+                        if len(w_nit) >= 4 and w_nit not in {'SAS', 'LTDA', 'COMERCIAL', 'CONJUNTO', 'RESIDENCIAL'} and w_nit in it_ter_norm:
+                            name_matched = True
+                            break
+                if not name_matched:
+                    for word in d_norm.split():
                         w_clean = ''.join(c for c in word if c.isalnum())
-                        if len(w_clean) >= 4 and w_clean not in stop_words:
-                            if w_clean in item['tercero'].upper():
+                        if len(w_clean) >= 4 and not w_clean.isdigit() and w_clean not in stop_words and w_clean not in {'DOC', 'PAGO', 'COBRO', 'ABONO', 'OTROS', 'BANCOS', 'LLAVE', 'PSE', 'PROVEEDORES', 'CLIENTES', 'CUENTA', 'BANCO'}:
+                            if w_clean in it_ter_norm:
                                 name_matched = True
                                 break
-                    if 'TELECOMU' in d_u and ('ETB' in item['tercero'].upper() or 'TELEFONO' in item['concepto'].upper()):
-                        name_matched = True
+                if not name_matched and 'TELECOMU' in d_norm and ('ETB' in it_ter_norm or 'TELEFONO' in it_conc_norm):
+                    name_matched = True
 
                 cat_it = item.get('categoria', '')
                 cat_matched = (
@@ -1313,14 +1329,53 @@ class ReconcilerCore:
                     t.tercero = "Sin Tercero en Extracto (Dif. > $1.000) -> Anticipo / Protocolo"
                     t.protocolo = f"Sin documento abierto con diferencia <= $1.000. Mandar como Anticipo ({cta_ant}), revisar opciones cercanas o escribir manualmente cómo se lleva."
             else:
+                def _norm_t2(s):
+                    s_u = (s or '').upper()
+                    for a_c, b_c in [('Á','A'),('É','E'),('Í','I'),('Ó','O'),('Ú','U'),('Ñ','N')]:
+                        s_u = s_u.replace(a_c, b_c)
+                    return s_u
+
+                d_norm2 = _norm_t2(d_u)
                 nit_detected = None
-                for num_tok in re.findall(r'\b(\d{8,11})\b', d_u):
+                for raw_num in re.findall(r'(\d{7,15})', d_norm2):
+                    num_tok = raw_num.lstrip('0')
+                    if len(num_tok) < 7:
+                        continue
                     if num_tok in NIT_TERCEROS_MAP:
                         nit_detected = f"{NIT_TERCEROS_MAP[num_tok]} (NIT/CC {num_tok})"
                         break
                     elif num_tok[:9] in NIT_TERCEROS_MAP:
                         nit_detected = f"{NIT_TERCEROS_MAP[num_tok[:9]]} (NIT/CC {num_tok})"
                         break
+                    elif num_tok[:10] in NIT_TERCEROS_MAP:
+                        nit_detected = f"{NIT_TERCEROS_MAP[num_tok[:10]]} (NIT/CC {num_tok})"
+                        break
+
+                # Si no hubo NIT en el directorio, buscar coincidencia por nombre contra todos los terceros conocidos (directorio + auxiliares)
+                if not nit_detected:
+                    known_names = set(NIT_TERCEROS_MAP.values())
+                    for a_ref in (self.aux_1110 + self.aux_13 + self.aux_2):
+                        if a_ref.tercero and len(a_ref.tercero.strip()) >= 4:
+                            known_names.add(a_ref.tercero.strip())
+                    d_words = {
+                        ''.join(c for c in w if c.isalnum())
+                        for w in d_norm2.split()
+                    }
+                    d_words = {w for w in d_words if len(w) >= 4 and not w.isdigit() and w not in stop_words and w not in {'DOC', 'PAGO', 'COBRO', 'ABONO', 'OTROS', 'BANCOS', 'LLAVE', 'PSE', 'PROVEEDORES', 'CLIENTES', 'CUENTA', 'BANCO', 'TRANSFERENCIA', 'CONSIGNACION'}}
+                    best_known = None
+                    best_hits = 0
+                    if d_words:
+                        for kn in known_names:
+                            kn_u = _norm_t2(kn)
+                            if kn_u in ('PARMOR SAS', 'ALLTECH SOLUTIONS SAS'):
+                                continue
+                            kn_words = {''.join(c for c in w if c.isalnum()) for w in kn_u.split() if len(w) >= 4}
+                            hits = len(d_words & kn_words)
+                            if hits > best_hits:
+                                best_hits = hits
+                                best_known = kn
+                    if best_known and best_hits >= 1:
+                        nit_detected = f"{best_known} (Identificado por nombre en extracto)"
 
                 if '901491514' in d_u and 'BANCOLOMBIA' in d_u and 'NOMINA' not in d_u and (not top_options or top_options[0]['dif'] > 1000.0):
                     t.modo_inicial = "ANTICIPO"
@@ -1340,6 +1395,9 @@ class ReconcilerCore:
                         t.protocolo = f"El tercero del extracto ({ter_label}) no tiene factura exacta abierta en este auxiliar. Revisa las opciones cercanas por valor o escribe manualmente cómo se lleva."
                 else:
                     t.modo_inicial = "ANTICIPO"
+                    if nit_detected:
+                        t.tercero = f"Tercero Identificado: {nit_detected}"
+                        t.protocolo = f"Tercero identificado en extracto ({nit_detected}), sin documento abierto en +/-10 días. Cruzar con cartera/pasivos previos o registrar Anticipo."
 
 
 # Cache en memoria para exportación de Excel
@@ -2430,7 +2488,11 @@ SPA_HTML = """<!DOCTYPE html>
                 du.includes("SERVICIO PAGO A TERCEROS") ||
                 du.includes("SERVICIO PAGO") ||
                 du.includes("COBRO COMI") ||
-                du.includes("COBRO TRANSF")
+                du.includes("COBRO TRANSF") ||
+                du.includes("COBRO PAGO PROVEEDORES") ||
+                du.includes("COBRO PAGO OTROS BANCOS") ||
+                du.includes("COBRO PAGO NOMINA") ||
+                du.includes("COBRO PAGO")
             ) && !du.includes("CUOTA CREDITO") && !du.includes("PLANILLA");
             if (esComisionServicio) {
                 changed = true;
@@ -2896,7 +2958,7 @@ SPA_HTML = """<!DOCTYPE html>
                 g.via_cruce = "Cuota de Manejo";
                 g.cuenta_puc = "53051502 Cuota de Manejo Bancaria";
                 g.protocolo = "Causar en cuenta 53051502 (Cuota de Manejo) por separado.";
-            } else if (du.includes("COMISION") || du.includes("COBRO COMI") || du.includes("COBRO TRANSF") || du.includes("SERVICIO PAGO A OTROS BANCOS") || du.includes("SERVICIO PAGO A PROVEEDORES") || du.includes("SERVICIO PAGO DE NOMINA") || du.includes("SERVICIO PAGO NOMINA") || du.includes("SERVICIO PAGO A TERCEROS") || du.includes("SERVICIO PAGO")) {
+            } else if (du.includes("COMISION") || du.includes("COBRO COMI") || du.includes("COBRO TRANSF") || du.includes("COBRO PAGO PROVEEDORES") || du.includes("COBRO PAGO OTROS BANCOS") || du.includes("COBRO PAGO NOMINA") || du.includes("COBRO PAGO") || du.includes("SERVICIO PAGO A OTROS BANCOS") || du.includes("SERVICIO PAGO A PROVEEDORES") || du.includes("SERVICIO PAGO DE NOMINA") || du.includes("SERVICIO PAGO NOMINA") || du.includes("SERVICIO PAGO A TERCEROS") || du.includes("SERVICIO PAGO")) {
                 g.subcategoria = "COMISION";
                 g.via_cruce = "Comisión Transaccional";
                 g.cuenta_puc = "53051505 Comisiones Bancarias";
