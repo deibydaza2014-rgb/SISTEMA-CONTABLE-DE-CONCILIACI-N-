@@ -1144,7 +1144,12 @@ class ReconcilerCore:
         for t in [x for x in self.extracto_txs if not x.conciliado]:
             d_u = t.desc.upper().strip()
             t.tiene_tercero = not any(gp in d_u for gp in GENERIC_PATTERNS)
-            pool = list(pool_ing if t.tipo == 'INGRESO' else pool_egr)
+            raw_pool = pool_ing if t.tipo == 'INGRESO' else pool_egr
+            # Regla de ventana de fechas: solo considerar comprobantes con máximo 10 días antes o después del pago
+            pool = [
+                it for it in raw_pool
+                if not (t.fecha_dt and it.get('fecha_dt')) or abs((t.fecha_dt - it['fecha_dt']).days) <= 10
+            ]
 
             # Detectar intención del movimiento bancario (Nómina, Crédito, TC, Seguridad Social)
             es_nomina_tx = any(k in d_u for k in ['NOMINA', 'NÓMINA', 'SALARIO', 'SUELDO', 'LIQUIDACION', 'NEQUI'])
@@ -2658,6 +2663,27 @@ SPA_HTML = """<!DOCTYPE html>
                         });
                     }
                 }
+            }
+        });
+
+        // D2. Filtrar opciones sugeridas en filas SIN_REVISAR para conservar únicamente comprobantes a máximo 10 días antes o después del pago
+        (data.partidas_pendientes || []).forEach(function(p) {
+            if (p.estado_revision && p.estado_revision !== 'SIN_REVISAR') return;
+            if (!p.opciones_similares || !p.opciones_similares.length || !p.fecha) return;
+            var filteredOpts = p.opciones_similares.filter(function(op) {
+                if (!op || !op.fecha) return true;
+                return diffDaysStr(p.fecha, op.fecha) <= 10;
+            });
+            if (filteredOpts.length !== p.opciones_similares.length) {
+                changed = true;
+                p.opciones_similares = filteredOpts;
+                if (filteredOpts.length === 0) {
+                    p.active_opt_idx = -1;
+                    p.modo_inicial = "ANTICIPO";
+                } else if (typeof p.active_opt_idx === 'number' && p.active_opt_idx >= filteredOpts.length) {
+                    p.active_opt_idx = 0;
+                }
+                syncPendRowState(p);
             }
         });
 
