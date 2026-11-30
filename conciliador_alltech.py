@@ -1182,65 +1182,6 @@ class ReconcilerCore:
                     hits += 1
             return hits
 
-        def _detect_retencion_match(doc_val: float, pago_val: float):
-            """Detecta si (doc_val - pago_val) corresponde a ReteFuente, ReteIVA y/o ReteICA en Colombia."""
-            if doc_val <= pago_val or doc_val <= 0:
-                return None
-            dif = round(doc_val - pago_val, 2)
-            rel = dif / doc_val
-            if rel < 0.004 or rel > 0.165:
-                return None
-
-            # Probar sobre base sin IVA (doc_val / 1.19) y sobre base directa (doc_val)
-            bases = [
-                ("base sin IVA", doc_val / 1.19),
-                ("base total", doc_val),
-            ]
-            # Tarifas individuales y combinaciones reales más frecuentes en Colombia
-            tarifas = [
-                ("ReteFuente 1%", 0.01),
-                ("ReteFuente 2%", 0.02),
-                ("ReteFuente 2.5%", 0.025),
-                ("ReteFuente 3.5%", 0.035),
-                ("ReteFuente 4%", 0.04),
-                ("ReteFuente 6%", 0.06),
-                ("ReteFuente 10%", 0.10),
-                ("ReteFuente 11%", 0.11),
-                ("ReteIVA 15% del IVA", 0.0285),
-                ("ReteICA 0.414%", 0.00414),
-                ("ReteICA 0.69%", 0.0069),
-                ("ReteICA 0.966%", 0.00966),
-                ("ReteICA 1.104%", 0.01104),
-                ("ReteICA 1.38%", 0.0138),
-                ("ReteFuente 2.5% + ReteICA 1.104%", 0.025 + 0.01104),
-                ("ReteFuente 2.5% + ReteICA 0.966%", 0.025 + 0.00966),
-                ("ReteFuente 2.5% + ReteICA 0.414%", 0.025 + 0.00414),
-                ("ReteFuente 3.5% + ReteICA 1.104%", 0.035 + 0.01104),
-                ("ReteFuente 3.5% + ReteICA 0.966%", 0.035 + 0.00966),
-                ("ReteFuente 4% + ReteICA 0.966%", 0.04 + 0.00966),
-                ("ReteFuente 4% + ReteICA 1.104%", 0.04 + 0.01104),
-                ("ReteFuente 6% + ReteICA 0.966%", 0.06 + 0.00966),
-                ("ReteFuente 2.5% + ReteIVA", 0.025 + 0.0285),
-                ("ReteFuente 3.5% + ReteIVA", 0.035 + 0.0285),
-                ("ReteFuente 4% + ReteIVA", 0.04 + 0.0285),
-                ("ReteFuente 2.5% + ReteIVA + ReteICA 1.104%", 0.025 + 0.0285 + 0.01104),
-                ("ReteFuente 2.5% + ReteIVA + ReteICA 0.966%", 0.025 + 0.0285 + 0.00966),
-                ("ReteFuente 4% + ReteIVA + ReteICA 0.966%", 0.04 + 0.0285 + 0.00966),
-            ]
-            tol = max(150.0, doc_val * 0.0025)
-            best_match = None
-            best_err = tol + 1.0
-            for base_lbl, base_val in bases:
-                for t_lbl, rate in tarifas:
-                    if "ReteIVA" in t_lbl and base_lbl == "base total":
-                        continue
-                    esperado = base_val * rate
-                    err = abs(dif - esperado)
-                    if err <= tol and err < best_err:
-                        best_err = err
-                        best_match = f"{t_lbl} ({base_lbl})"
-            return best_match
-
         # Directorio consolidado de terceros conocidos (directorio fijo + auxiliares)
         known_names = set(NIT_TERCEROS_MAP.values())
         for a_ref in (self.aux_1110 + self.aux_13 + self.aux_2):
@@ -1288,8 +1229,7 @@ class ReconcilerCore:
                     it_ter_norm = _norm_txt(it['tercero'])
                     nm_score = _name_match_score(d_words, nit_words, it_ter_norm)
                     es_exacto_val = abs(it['valor'] - t.valor) <= 5.0
-                    es_ret_val = _detect_retencion_match(it['valor'], t.valor) is not None
-                    if nm_score >= 1 or es_exacto_val or (nm_score >= 1 and es_ret_val):
+                    if nm_score >= 1 or es_exacto_val:
                         pool.append(it)
 
             # Detectar intención del movimiento bancario (Nómina, Crédito, TC, Seguridad Social)
@@ -1312,7 +1252,7 @@ class ReconcilerCore:
                                 if it1['doc'] == it2['doc']:
                                     continue
                                 s_val = round(it1['valor'] + it2['valor'], 2)
-                                if abs(s_val - t.valor) <= max(1000.0, t.valor * 0.015) or _detect_retencion_match(s_val, t.valor) is not None:
+                                if abs(s_val - t.valor) <= max(1000.0, t.valor * 0.015):
                                     pool.append({
                                         'origen': 'Suma 2 Docs mismo Tercero',
                                         'doc': f"{it1['doc']} + {it2['doc']}",
@@ -1340,7 +1280,7 @@ class ReconcilerCore:
                     nm_score = 1
                 name_matched = nm_score >= 1
 
-                ret_label = _detect_retencion_match(item['valor'], t.valor)
+                ret_label = None
 
                 cat_it = item.get('categoria', '')
                 cat_matched = (
@@ -1357,13 +1297,13 @@ class ReconcilerCore:
                 # 3: Posible Retención colombiana (ReteFuente/ReteICA/ReteIVA) sin nombre en extracto (<= 10 días) O dif <= $1,000
                 # 4: Categoría coincidente (Nómina/Crédito/TC/SOI) con valor cercano (<= 35%)
                 # 5: Resto ordenado por menor diferencia en valor
-                if name_matched and (diff <= 1000.0 or ret_label is not None):
+                if name_matched and diff <= 1000.0:
                     priority = 0
                 elif name_matched:
                     priority = 1
                 elif diff <= 5.0:
                     priority = 2
-                elif ret_label is not None or diff <= 1000.0:
+                elif diff <= 1000.0:
                     priority = 3
                 elif cat_matched and rel_diff <= 0.35:
                     priority = 4
@@ -1399,7 +1339,7 @@ class ReconcilerCore:
                 else:
                     nivel = "CON TERCERO / CAT" if name_m else "CERCANO (> $1.000)"
                     if it['valor'] > t.valor:
-                        detalle_dif = f"⚖️ Diferencia exacta: ${diff:,.2f} (Doc mayor por ${diff:,.2f} -> Abono parcial / Retención)"
+                        detalle_dif = f"⚖️ Diferencia exacta: ${diff:,.2f} (Doc mayor por ${diff:,.2f} -> Abono parcial)"
                     else:
                         detalle_dif = f"⚖️ Diferencia exacta: ${diff:,.2f} (Pago mayor por ${diff:,.2f} -> Excedente a anticipo/ajuste)"
 
