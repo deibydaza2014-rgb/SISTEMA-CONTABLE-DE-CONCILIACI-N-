@@ -1137,19 +1137,160 @@ class ReconcilerCore:
                 })
 
         # ------------------------------------------------------------------
-        # C. Evaluar cada partida pendiente priorizando SIEMPRE el valor más parecido
+        # C. Evaluar cada partida pendiente priorizando TERCERO EN EXTRACTO, EXACTOS y RETENCIONES COLOMBIANAS
         # ------------------------------------------------------------------
-        stop_words = {'PAGO', 'TRANSFERENCIA', 'VIRTUAL', 'CONSIGNACION', 'CORRESPONSAL', 'CANAL', 'DESDE', 'NEQUI', 'TRASLADO', 'OTROS', 'BANCOS', 'LOCAL', 'EFECTIVO', 'BARRIO', 'AGOST', 'SUC', 'CTA', 'PROV', 'INTERBANC', 'CORRESPONSA', 'TRANSFERENCIAS', 'COMPRA', 'PROGRAMADO', 'INICIAL', 'PYME', 'PROTEGIDO', 'CUOTA', 'CREDITO', 'NOMINA', 'BANCOLOMBIA', 'DAVIVIENDA', 'VISA', 'MASTERCARD'}
+        stop_words = {
+            'PAGO', 'TRANSFERENCIA', 'VIRTUAL', 'CONSIGNACION', 'CORRESPONSAL', 'CANAL', 'DESDE',
+            'NEQUI', 'TRASLADO', 'OTROS', 'BANCOS', 'LOCAL', 'EFECTIVO', 'BARRIO', 'AGOST', 'SUC',
+            'CTA', 'PROV', 'INTERBANC', 'CORRESPONSA', 'TRANSFERENCIAS', 'COMPRA', 'PROGRAMADO',
+            'INICIAL', 'PYME', 'PROTEGIDO', 'CUOTA', 'CREDITO', 'NOMINA', 'BANCOLOMBIA', 'DAVIVIENDA',
+            'VISA', 'MASTERCARD', 'DOC', 'COBRO', 'ABONO', 'LLAVE', 'PSE', 'PROVEEDORES', 'CLIENTES',
+            'CUENTA', 'BANCO', 'SERVICIO', 'SERVICIOS', 'COMERCIAL', 'INVERSIONES', 'GRUPO', 'SAS',
+            'LTDA', 'S.A.S', 'S.A', 'COLOMBIA', 'BOGOTA', 'NACIONAL', 'CONJUNTO', 'RESIDENCIAL'
+        }
+
+        def _norm_txt(s: str) -> str:
+            s_u = (s or '').upper()
+            for a_c, b_c in [('Á','A'),('É','E'),('Í','I'),('Ó','O'),('Ú','U'),('Ñ','N'),('Ü','U')]:
+                s_u = s_u.replace(a_c, b_c)
+            return s_u
+
+        def _extract_meaningful_words(s_norm: str) -> list:
+            out = []
+            for w in re.split(r'[^A-Z0-9]+', s_norm):
+                if len(w) >= 4 and not w.isdigit() and w not in stop_words:
+                    out.append(w)
+            return out
+
+        def _name_match_score(d_words: list, nit_words: list, ter_norm: str) -> int:
+            ter_words = _extract_meaningful_words(ter_norm)
+            if not ter_words:
+                return 0
+            hits = 0
+            # 1) Coincidencia por palabras del NIT resuelto
+            for wn in nit_words:
+                if any(wn == tw or (len(wn) >= 5 and tw.startswith(wn[:5])) or (len(tw) >= 5 and wn.startswith(tw[:5])) for tw in ter_words):
+                    hits += 2
+            # 2) Coincidencia por palabras/prefijos del texto del extracto (ej. ELEVA -> ELEVATORS, CONST -> CONSTRUCCIONES)
+            for wd in d_words:
+                if any(
+                    wd == tw
+                    or (len(wd) >= 4 and tw.startswith(wd))
+                    or (len(tw) >= 4 and wd.startswith(tw))
+                    for tw in ter_words
+                ):
+                    hits += 1
+            return hits
+
+        def _detect_retencion_match(doc_val: float, pago_val: float):
+            """Detecta si (doc_val - pago_val) corresponde a ReteFuente, ReteIVA y/o ReteICA en Colombia."""
+            if doc_val <= pago_val or doc_val <= 0:
+                return None
+            dif = round(doc_val - pago_val, 2)
+            rel = dif / doc_val
+            if rel < 0.004 or rel > 0.165:
+                return None
+
+            # Probar sobre base sin IVA (doc_val / 1.19) y sobre base directa (doc_val)
+            bases = [
+                ("base sin IVA", doc_val / 1.19),
+                ("base total", doc_val),
+            ]
+            # Tarifas individuales y combinaciones reales más frecuentes en Colombia
+            tarifas = [
+                ("ReteFuente 1%", 0.01),
+                ("ReteFuente 2%", 0.02),
+                ("ReteFuente 2.5%", 0.025),
+                ("ReteFuente 3.5%", 0.035),
+                ("ReteFuente 4%", 0.04),
+                ("ReteFuente 6%", 0.06),
+                ("ReteFuente 10%", 0.10),
+                ("ReteFuente 11%", 0.11),
+                ("ReteIVA 15% del IVA", 0.0285),
+                ("ReteICA 0.414%", 0.00414),
+                ("ReteICA 0.69%", 0.0069),
+                ("ReteICA 0.966%", 0.00966),
+                ("ReteICA 1.104%", 0.01104),
+                ("ReteICA 1.38%", 0.0138),
+                ("ReteFuente 2.5% + ReteICA 1.104%", 0.025 + 0.01104),
+                ("ReteFuente 2.5% + ReteICA 0.966%", 0.025 + 0.00966),
+                ("ReteFuente 2.5% + ReteICA 0.414%", 0.025 + 0.00414),
+                ("ReteFuente 3.5% + ReteICA 1.104%", 0.035 + 0.01104),
+                ("ReteFuente 3.5% + ReteICA 0.966%", 0.035 + 0.00966),
+                ("ReteFuente 4% + ReteICA 0.966%", 0.04 + 0.00966),
+                ("ReteFuente 4% + ReteICA 1.104%", 0.04 + 0.01104),
+                ("ReteFuente 6% + ReteICA 0.966%", 0.06 + 0.00966),
+                ("ReteFuente 2.5% + ReteIVA", 0.025 + 0.0285),
+                ("ReteFuente 3.5% + ReteIVA", 0.035 + 0.0285),
+                ("ReteFuente 4% + ReteIVA", 0.04 + 0.0285),
+                ("ReteFuente 2.5% + ReteIVA + ReteICA 1.104%", 0.025 + 0.0285 + 0.01104),
+                ("ReteFuente 2.5% + ReteIVA + ReteICA 0.966%", 0.025 + 0.0285 + 0.00966),
+                ("ReteFuente 4% + ReteIVA + ReteICA 0.966%", 0.04 + 0.0285 + 0.00966),
+            ]
+            tol = max(150.0, doc_val * 0.0025)
+            best_match = None
+            best_err = tol + 1.0
+            for base_lbl, base_val in bases:
+                for t_lbl, rate in tarifas:
+                    if "ReteIVA" in t_lbl and base_lbl == "base total":
+                        continue
+                    esperado = base_val * rate
+                    err = abs(dif - esperado)
+                    if err <= tol and err < best_err:
+                        best_err = err
+                        best_match = f"{t_lbl} ({base_lbl})"
+            return best_match
+
+        # Directorio consolidado de terceros conocidos (directorio fijo + auxiliares)
+        known_names = set(NIT_TERCEROS_MAP.values())
+        for a_ref in (self.aux_1110 + self.aux_13 + self.aux_2):
+            if a_ref.tercero and len(a_ref.tercero.strip()) >= 4:
+                known_names.add(a_ref.tercero.strip())
 
         for t in [x for x in self.extracto_txs if not x.conciliado]:
             d_u = t.desc.upper().strip()
+            d_norm = _norm_txt(d_u)
             t.tiene_tercero = not any(gp in d_u for gp in GENERIC_PATTERNS)
             raw_pool = pool_ing if t.tipo == 'INGRESO' else pool_egr
-            # Regla de ventana de fechas: solo considerar comprobantes con máximo 10 días antes o después del pago
-            pool = [
-                it for it in raw_pool
-                if not (t.fecha_dt and it.get('fecha_dt')) or abs((t.fecha_dt - it['fecha_dt']).days) <= 10
-            ]
+
+            # Resolver NIT / CC en el extracto (soportando ceros a la izquierda de Davivienda)
+            nit_tercero_name = None
+            nit_detected = None
+            for raw_num in re.findall(r'(\d{7,15})', d_norm):
+                num_tok = raw_num.lstrip('0')
+                if len(num_tok) < 7:
+                    continue
+                if num_tok in NIT_TERCEROS_MAP:
+                    nit_tercero_name = NIT_TERCEROS_MAP[num_tok]
+                    nit_detected = f"{nit_tercero_name} (NIT/CC {num_tok})"
+                    break
+                elif num_tok[:9] in NIT_TERCEROS_MAP:
+                    nit_tercero_name = NIT_TERCEROS_MAP[num_tok[:9]]
+                    nit_detected = f"{nit_tercero_name} (NIT/CC {num_tok})"
+                    break
+                elif num_tok[:10] in NIT_TERCEROS_MAP:
+                    nit_tercero_name = NIT_TERCEROS_MAP[num_tok[:10]]
+                    nit_detected = f"{nit_tercero_name} (NIT/CC {num_tok})"
+                    break
+
+            d_words = _extract_meaningful_words(d_norm)
+            nit_words = _extract_meaningful_words(_norm_txt(nit_tercero_name)) if (nit_tercero_name and nit_tercero_name != 'PARMOR SAS') else []
+
+            # Ventana inteligente de fechas:
+            # - Para documentos genéricos (sin coincidencia de tercero ni valor exacto/retención): máximo +/- 10 días.
+            # - Si coincide el NOMBRE/NIT DEL TERCERO del extracto, o el valor es EXACTO (<= $5), o cuadra con RETENCIÓN: permitir hasta 45 días (plazo cartera 30-45d).
+            pool = []
+            for it in raw_pool:
+                days_d = abs((t.fecha_dt - it['fecha_dt']).days) if (t.fecha_dt and it.get('fecha_dt')) else 0
+                if days_d <= 10:
+                    pool.append(it)
+                elif days_d <= 45:
+                    it_ter_norm = _norm_txt(it['tercero'])
+                    nm_score = _name_match_score(d_words, nit_words, it_ter_norm)
+                    es_exacto_val = abs(it['valor'] - t.valor) <= 5.0
+                    es_ret_val = _detect_retencion_match(it['valor'], t.valor) is not None
+                    if nm_score >= 1 or es_exacto_val or (nm_score >= 1 and es_ret_val):
+                        pool.append(it)
 
             # Detectar intención del movimiento bancario (Nómina, Crédito, TC, Seguridad Social)
             es_nomina_tx = any(k in d_u for k in ['NOMINA', 'NÓMINA', 'SALARIO', 'SUELDO', 'LIQUIDACION', 'NEQUI'])
@@ -1157,11 +1298,11 @@ class ReconcilerCore:
             es_credito_tx = any(k in d_u for k in ['CUOTA CREDITO', 'CREDITO', 'CRÉDITO', 'OBLIGACION', 'BOLD CAPITAL', 'LEASING'])
             es_soi_tx = any(k in d_u for k in ['PLANILLA', 'SOI', 'APORTES', 'SEGURIDAD SOCIAL'])
 
-            # Agregar combinaciones de 2 documentos del mismo tercero (o misma categoría) cuando la suma es muy cercana (< 2% dif)
+            # Agregar combinaciones de 2 documentos del mismo tercero cuando la suma es muy cercana (o cuadra con retención)
             if len(pool) >= 2:
                 by_tercero_pool = defaultdict(list)
                 for it in pool:
-                    if it['valor'] < t.valor:
+                    if it['valor'] < t.valor * 1.15:
                         by_tercero_pool[it['tercero'].strip().upper()].append(it)
                 for ter_k, items_t in by_tercero_pool.items():
                     if 2 <= len(items_t) <= 8:
@@ -1171,7 +1312,7 @@ class ReconcilerCore:
                                 if it1['doc'] == it2['doc']:
                                     continue
                                 s_val = round(it1['valor'] + it2['valor'], 2)
-                                if abs(s_val - t.valor) <= max(1000.0, t.valor * 0.015):
+                                if abs(s_val - t.valor) <= max(1000.0, t.valor * 0.015) or _detect_retencion_match(s_val, t.valor) is not None:
                                     pool.append({
                                         'origen': 'Suma 2 Docs mismo Tercero',
                                         'doc': f"{it1['doc']} + {it2['doc']}",
@@ -1189,48 +1330,17 @@ class ReconcilerCore:
                 diff = abs(item['valor'] - t.valor)
                 rel_diff = diff / max(t.valor, 1.0)
                 days_diff = abs((t.fecha_dt - item['fecha_dt']).days) if (t.fecha_dt and item['fecha_dt']) else 15
-                date_penalty = (days_diff / 31.0) * 0.02
+                date_penalty = (days_diff / 45.0) * 0.02
 
-                def _norm_txt(s):
-                    s_u = (s or '').upper()
-                    for a_c, b_c in [('Á','A'),('É','E'),('Í','I'),('Ó','O'),('Ú','U'),('Ñ','N')]:
-                        s_u = s_u.replace(a_c, b_c)
-                    return s_u
-
-                d_norm = _norm_txt(d_u)
                 it_ter_norm = _norm_txt(item['tercero'])
                 it_conc_norm = _norm_txt(item['concepto'])
 
-                nit_tercero_name = None
-                for raw_num in re.findall(r'(\d{7,15})', d_norm):
-                    num_tok = raw_num.lstrip('0')
-                    if len(num_tok) < 7:
-                        continue
-                    if num_tok in NIT_TERCEROS_MAP:
-                        nit_tercero_name = NIT_TERCEROS_MAP[num_tok]
-                        break
-                    elif num_tok[:9] in NIT_TERCEROS_MAP:
-                        nit_tercero_name = NIT_TERCEROS_MAP[num_tok[:9]]
-                        break
-                    elif num_tok[:10] in NIT_TERCEROS_MAP:
-                        nit_tercero_name = NIT_TERCEROS_MAP[num_tok[:10]]
-                        break
+                nm_score = _name_match_score(d_words, nit_words, it_ter_norm)
+                if nm_score == 0 and 'TELECOMU' in d_norm and ('ETB' in it_ter_norm or 'TELEFONO' in it_conc_norm):
+                    nm_score = 1
+                name_matched = nm_score >= 1
 
-                name_matched = False
-                if nit_tercero_name and nit_tercero_name != 'PARMOR SAS':
-                    for w_nit in _norm_txt(nit_tercero_name).split():
-                        if len(w_nit) >= 4 and w_nit not in {'SAS', 'LTDA', 'COMERCIAL', 'CONJUNTO', 'RESIDENCIAL'} and w_nit in it_ter_norm:
-                            name_matched = True
-                            break
-                if not name_matched:
-                    for word in d_norm.split():
-                        w_clean = ''.join(c for c in word if c.isalnum())
-                        if len(w_clean) >= 4 and not w_clean.isdigit() and w_clean not in stop_words and w_clean not in {'DOC', 'PAGO', 'COBRO', 'ABONO', 'OTROS', 'BANCOS', 'LLAVE', 'PSE', 'PROVEEDORES', 'CLIENTES', 'CUENTA', 'BANCO'}:
-                            if w_clean in it_ter_norm:
-                                name_matched = True
-                                break
-                if not name_matched and 'TELECOMU' in d_norm and ('ETB' in it_ter_norm or 'TELEFONO' in it_conc_norm):
-                    name_matched = True
+                ret_label = _detect_retencion_match(item['valor'], t.valor)
 
                 cat_it = item.get('categoria', '')
                 cat_matched = (
@@ -1240,32 +1350,37 @@ class ReconcilerCore:
                     or (es_soi_tx and cat_it == 'SOI')
                 )
 
-                # Prioridad equilibrada:
-                # 0: Exacto (<= $100) + tercero/categoría
-                # 1: Exacto en valor (<= $2)
-                # 2: Muy cercano en valor (<= $1,000 o <= 2% de diferencia)
-                # 3: Mismo tercero o misma categoría (Nómina/Crédito/TC/SOI) con valor razonablemente cercano (<= 35% dif)
-                # 4: Valores más parecidos en general (ordenados estrictamente por menor diferencia en valor)
-                if diff <= 100.0 and (name_matched or cat_matched):
+                # Prioridad contable inteligente:
+                # 0: Mismo tercero/NIT del extracto + (Valor exacto <= $1000 O Retención colombiana detectada)
+                # 1: Mismo tercero/NIT del extracto (aunque sea abono parcial o pago con otra diferencia)
+                # 2: Valor exacto (<= $5) sin nombre en extracto
+                # 3: Posible Retención colombiana (ReteFuente/ReteICA/ReteIVA) sin nombre en extracto (<= 10 días) O dif <= $1,000
+                # 4: Categoría coincidente (Nómina/Crédito/TC/SOI) con valor cercano (<= 35%)
+                # 5: Resto ordenado por menor diferencia en valor
+                if name_matched and (diff <= 1000.0 or ret_label is not None):
                     priority = 0
-                elif diff <= 2.0:
+                elif name_matched:
                     priority = 1
-                elif diff <= 1000.0 or rel_diff <= 0.02:
+                elif diff <= 5.0:
                     priority = 2
-                elif (name_matched or cat_matched) and rel_diff <= 0.35:
+                elif ret_label is not None or diff <= 1000.0:
                     priority = 3
-                else:
+                elif cat_matched and rel_diff <= 0.35:
                     priority = 4
+                else:
+                    priority = 5
 
+                name_bonus = -0.05 * min(nm_score, 3)
+                ret_bonus = -0.02 if ret_label else 0.0
                 doc_bonus = -0.01 if cat_matched else (-0.005 if any(k in item['doc'].upper() for k in ['FV', 'FC', 'FCE', 'NO', 'NOM']) else 0.0)
-                score = rel_diff + date_penalty + doc_bonus
-                scored.append((priority, score, diff, days_diff, (name_matched or cat_matched), item))
+                score = rel_diff + date_penalty + name_bonus + ret_bonus + doc_bonus
+                scored.append((priority, score, diff, days_diff, (name_matched or cat_matched), ret_label, item))
 
             scored.sort(key=lambda x: (x[0], x[1], x[2]))
 
             top_options = []
             seen = set()
-            for prio, sc, diff, days_d, name_m, it in scored:
+            for prio, sc, diff, days_d, name_m, ret_lbl, it in scored:
                 key = (it['doc'].strip().upper(), it['tercero'].strip().upper(), round(it['valor'], 2))
                 if key in seen:
                     continue
@@ -1274,6 +1389,9 @@ class ReconcilerCore:
                 if diff <= 1.0:
                     nivel = "EXACTO"
                     detalle_dif = "🎯 EXACTO ($0.00 de diferencia)"
+                elif ret_lbl:
+                    nivel = "RETENCIÓN"
+                    detalle_dif = f"🧾 POSIBLE RETENCIÓN ({ret_lbl}): Dif. de ${diff:,.2f} (Factura ${it['valor']:,.2f} − Pago ${t.valor:,.2f})"
                 elif diff <= 1000.0:
                     nivel = "DIF <= $1.000"
                     sentido = "Doc mayor" if it['valor'] > t.valor else "Pago mayor"
@@ -1281,11 +1399,11 @@ class ReconcilerCore:
                 else:
                     nivel = "CON TERCERO / CAT" if name_m else "CERCANO (> $1.000)"
                     if it['valor'] > t.valor:
-                        detalle_dif = f"⚖️ Diferencia exacta: ${diff:,.2f} (Doc mayor por ${diff:,.2f} -> Abono parcial)"
+                        detalle_dif = f"⚖️ Diferencia exacta: ${diff:,.2f} (Doc mayor por ${diff:,.2f} -> Abono parcial / Retención)"
                     else:
                         detalle_dif = f"⚖️ Diferencia exacta: ${diff:,.2f} (Pago mayor por ${diff:,.2f} -> Excedente a anticipo/ajuste)"
 
-                cumple_regla = True if (t.tiene_tercero or name_m or diff <= 1000.0) else False
+                cumple_regla = True if (t.tiene_tercero or name_m or diff <= 1000.0 or ret_lbl is not None) else False
                 top_options.append({
                     "origen": it['origen'],
                     "doc": it['doc'],
@@ -1297,16 +1415,31 @@ class ReconcilerCore:
                     "nivel": nivel,
                     "detalle_dif": detalle_dif,
                     "cumple_regla": cumple_regla,
-                    "name_matched": name_m
+                    "name_matched": name_m,
+                    "es_retencion": bool(ret_lbl)
                 })
                 if len(top_options) >= 5:
                     break
 
             t.opciones_similares = top_options
 
+            # Si no hubo NIT en el directorio, buscar coincidencia por nombre contra todos los terceros conocidos
+            if not nit_detected and d_words:
+                best_known = None
+                best_hits = 0
+                for kn in known_names:
+                    kn_u = _norm_txt(kn)
+                    if kn_u in ('PARMOR SAS', 'ALLTECH SOLUTIONS SAS'):
+                        continue
+                    hits = _name_match_score(d_words, [], kn_u)
+                    if hits > best_hits:
+                        best_hits = hits
+                        best_known = kn
+                if best_known and best_hits >= 1:
+                    nit_detected = f"{best_known} (Identificado por nombre en extracto)"
+
             if not t.tiene_tercero:
-                # Si es crédito, TC o SOI pero SÍ hay una opción exacta o muy cercana (<= $1,000 o categoría coincidente <= 10%), recomendarla de una vez
-                if top_options and (top_options[0]['dif'] <= 1000.0 or (top_options[0]['name_matched'] and top_options[0]['dif'] <= max(5000.0, t.valor * 0.05))):
+                if top_options and (top_options[0]['dif'] <= 1000.0 or top_options[0].get('es_retencion') or (top_options[0]['name_matched'] and top_options[0]['dif'] <= max(5000.0, t.valor * 0.05))):
                     t.modo_inicial = "OPCION"
                     best = top_options[0]
                     t.tercero = f"Recomendado ({best['origen']}): {best['tercero']} ({best['doc']})"
@@ -1329,61 +1462,13 @@ class ReconcilerCore:
                     t.tercero = "Sin Tercero en Extracto (Dif. > $1.000) -> Anticipo / Protocolo"
                     t.protocolo = f"Sin documento abierto con diferencia <= $1.000. Mandar como Anticipo ({cta_ant}), revisar opciones cercanas o escribir manualmente cómo se lleva."
             else:
-                def _norm_t2(s):
-                    s_u = (s or '').upper()
-                    for a_c, b_c in [('Á','A'),('É','E'),('Í','I'),('Ó','O'),('Ú','U'),('Ñ','N')]:
-                        s_u = s_u.replace(a_c, b_c)
-                    return s_u
-
-                d_norm2 = _norm_t2(d_u)
-                nit_detected = None
-                for raw_num in re.findall(r'(\d{7,15})', d_norm2):
-                    num_tok = raw_num.lstrip('0')
-                    if len(num_tok) < 7:
-                        continue
-                    if num_tok in NIT_TERCEROS_MAP:
-                        nit_detected = f"{NIT_TERCEROS_MAP[num_tok]} (NIT/CC {num_tok})"
-                        break
-                    elif num_tok[:9] in NIT_TERCEROS_MAP:
-                        nit_detected = f"{NIT_TERCEROS_MAP[num_tok[:9]]} (NIT/CC {num_tok})"
-                        break
-                    elif num_tok[:10] in NIT_TERCEROS_MAP:
-                        nit_detected = f"{NIT_TERCEROS_MAP[num_tok[:10]]} (NIT/CC {num_tok})"
-                        break
-
-                # Si no hubo NIT en el directorio, buscar coincidencia por nombre contra todos los terceros conocidos (directorio + auxiliares)
-                if not nit_detected:
-                    known_names = set(NIT_TERCEROS_MAP.values())
-                    for a_ref in (self.aux_1110 + self.aux_13 + self.aux_2):
-                        if a_ref.tercero and len(a_ref.tercero.strip()) >= 4:
-                            known_names.add(a_ref.tercero.strip())
-                    d_words = {
-                        ''.join(c for c in w if c.isalnum())
-                        for w in d_norm2.split()
-                    }
-                    d_words = {w for w in d_words if len(w) >= 4 and not w.isdigit() and w not in stop_words and w not in {'DOC', 'PAGO', 'COBRO', 'ABONO', 'OTROS', 'BANCOS', 'LLAVE', 'PSE', 'PROVEEDORES', 'CLIENTES', 'CUENTA', 'BANCO', 'TRANSFERENCIA', 'CONSIGNACION'}}
-                    best_known = None
-                    best_hits = 0
-                    if d_words:
-                        for kn in known_names:
-                            kn_u = _norm_t2(kn)
-                            if kn_u in ('PARMOR SAS', 'ALLTECH SOLUTIONS SAS'):
-                                continue
-                            kn_words = {''.join(c for c in w if c.isalnum()) for w in kn_u.split() if len(w) >= 4}
-                            hits = len(d_words & kn_words)
-                            if hits > best_hits:
-                                best_hits = hits
-                                best_known = kn
-                    if best_known and best_hits >= 1:
-                        nit_detected = f"{best_known} (Identificado por nombre en extracto)"
-
                 if '901491514' in d_u and 'BANCOLOMBIA' in d_u and 'NOMINA' not in d_u and (not top_options or top_options[0]['dif'] > 1000.0):
                     t.modo_inicial = "ANTICIPO"
                     t.tercero = "PARMOR SAS (Traslado Interbancario a Bancolombia)"
                     t.protocolo = "Cruzar traslado entre cuentas bancarias propias (1110 Davivienda -> 11100502 Bancolombia)."
                 elif top_options:
                     best = top_options[0]
-                    if best['name_matched'] or best['dif'] <= 1000.0 or (best['dif'] / max(t.valor, 1.0)) <= 0.05 or 'PAGO QR' in d_u:
+                    if best['name_matched'] or best.get('es_retencion') or best['dif'] <= 1000.0 or (best['dif'] / max(t.valor, 1.0)) <= 0.05 or 'PAGO QR' in d_u:
                         t.modo_inicial = "OPCION"
                         base_ter = nit_detected if nit_detected else t.tercero
                         t.tercero = f"{base_ter} -> Sugerido: {best['tercero']} ({best['doc']})" if base_ter not in ["Tercero Pendiente por Identificar", "Cliente Código QR Bancolombia"] else f"Sugerido ({best['origen']}): {best['tercero']} ({best['doc']})"
@@ -2759,7 +2844,9 @@ SPA_HTML = """<!DOCTYPE html>
             if (!p.opciones_similares || !p.opciones_similares.length || !p.fecha) return;
             var filteredOpts = p.opciones_similares.filter(function(op) {
                 if (!op || !op.fecha) return true;
-                return diffDaysStr(p.fecha, op.fecha) <= 10;
+                var dd = diffDaysStr(p.fecha, op.fecha);
+                if (dd <= 10) return true;
+                return dd <= 45 && (op.name_matched || op.es_retencion || (op.dif !== undefined && op.dif <= 5.0));
             });
             if (filteredOpts.length !== p.opciones_similares.length) {
                 changed = true;
