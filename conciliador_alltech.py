@@ -529,7 +529,7 @@ class ReconcilerCore:
                 t.cuenta_puc = "53051502 Cuota de Manejo Bancaria"
                 t.diagnostico = "Cobro periódico por cuota de manejo bancaria."
                 t.protocolo = "Causar en cuenta 53051502 (Cuota de Manejo) por separado."
-            elif any(k in d_u for k in ['COMISION', 'COBRO COMI', 'COBRO TRANSF', 'COBRO PAGO PROVEEDORES', 'COBRO PAGO OTROS BANCOS', 'COBRO PAGO NOMINA', 'COBRO PAGO', 'SERVICIO PAGO A OTROS BANCOS', 'SERVICIO PAGO A PROVEEDORES', 'SERVICIO PAGO DE NOMINA', 'SERVICIO PAGO NOMINA', 'SERVICIO PAGO A TERCEROS', 'SERVICIO PAGO']) and not any(k in d_u for k in ['CUOTA CREDITO', 'CUOTA DE CREDITO', 'PLANILLA']):
+            elif any(k in d_u for k in ['COMISION', 'COMIS SWIFT', 'COMIS ', 'SWIFT GIRO', 'GIRO VTA MDA EXT', 'COBRO COMI', 'COBRO TRANSF', 'COBRO PAGO PROVEEDORES', 'COBRO PAGO OTROS BANCOS', 'COBRO PAGO NOMINA', 'COBRO PAGO', 'SERVICIO PAGO A OTROS BANCOS', 'SERVICIO PAGO A PROVEEDORES', 'SERVICIO PAGO DE NOMINA', 'SERVICIO PAGO NOMINA', 'SERVICIO PAGO A TERCEROS', 'SERVICIO PAGO']) and not any(k in d_u for k in ['CUOTA CREDITO', 'CUOTA DE CREDITO', 'PLANILLA']):
                 t.conciliado = True; t.color = "AMARILLO"; t.subcategoria = "COMISION"
                 t.via_cruce = "Comisión Transaccional"
                 t.comprobante = "Extracto Bancario"
@@ -2542,7 +2542,11 @@ SPA_HTML = """<!DOCTYPE html>
                 du.includes("COBRO PAGO PROVEEDORES") ||
                 du.includes("COBRO PAGO OTROS BANCOS") ||
                 du.includes("COBRO PAGO NOMINA") ||
-                du.includes("COBRO PAGO")
+                du.includes("COBRO PAGO") ||
+                du.includes("COMIS SWIFT") ||
+                du.includes("COMIS ") ||
+                du.includes("SWIFT GIRO") ||
+                du.includes("GIRO VTA MDA EXT")
             ) && !du.includes("CUOTA CREDITO") && !du.includes("PLANILLA");
             if (esComisionServicio) {
                 changed = true;
@@ -3010,7 +3014,7 @@ SPA_HTML = """<!DOCTYPE html>
                 g.via_cruce = "Cuota de Manejo";
                 g.cuenta_puc = "53051502 Cuota de Manejo Bancaria";
                 g.protocolo = "Causar en cuenta 53051502 (Cuota de Manejo) por separado.";
-            } else if (du.includes("COMISION") || du.includes("COBRO COMI") || du.includes("COBRO TRANSF") || du.includes("COBRO PAGO PROVEEDORES") || du.includes("COBRO PAGO OTROS BANCOS") || du.includes("COBRO PAGO NOMINA") || du.includes("COBRO PAGO") || du.includes("SERVICIO PAGO A OTROS BANCOS") || du.includes("SERVICIO PAGO A PROVEEDORES") || du.includes("SERVICIO PAGO DE NOMINA") || du.includes("SERVICIO PAGO NOMINA") || du.includes("SERVICIO PAGO A TERCEROS") || du.includes("SERVICIO PAGO")) {
+            } else if (du.includes("COMISION") || du.includes("COMIS SWIFT") || du.includes("COMIS ") || du.includes("SWIFT GIRO") || du.includes("GIRO VTA MDA EXT") || du.includes("COBRO COMI") || du.includes("COBRO TRANSF") || du.includes("COBRO PAGO PROVEEDORES") || du.includes("COBRO PAGO OTROS BANCOS") || du.includes("COBRO PAGO NOMINA") || du.includes("COBRO PAGO") || du.includes("SERVICIO PAGO A OTROS BANCOS") || du.includes("SERVICIO PAGO A PROVEEDORES") || du.includes("SERVICIO PAGO DE NOMINA") || du.includes("SERVICIO PAGO NOMINA") || du.includes("SERVICIO PAGO A TERCEROS") || du.includes("SERVICIO PAGO")) {
                 g.subcategoria = "COMISION";
                 g.via_cruce = "Comisión Transaccional";
                 g.cuenta_puc = "53051505 Comisiones Bancarias";
