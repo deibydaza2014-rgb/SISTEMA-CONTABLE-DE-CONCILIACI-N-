@@ -4239,8 +4239,8 @@ def merge_month_maps(server_map: dict, client_map: dict) -> dict:
             s_rev = count_reviewed_items(s_val)
             c_ts = c_val.get('updated_ts', 0)
             s_ts = s_val.get('updated_ts', 0)
-            # Preferir la versión con más partidas gestionadas en color o más reciente
-            if c_rev > s_rev or (c_rev == s_rev and c_ts >= s_ts):
+            # Preferir siempre la versión más reciente (por fecha/hora updated_ts) para permitir re-subir PDFs actualizados con menos pendientes
+            if c_ts > s_ts or (c_ts == s_ts and c_rev >= s_rev):
                 merged[k] = c_val
     return merged
 
