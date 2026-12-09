@@ -1675,12 +1675,28 @@ SPA_HTML = """<!DOCTYPE html>
 
     <!-- CAPA 3: CARGA DE DOCUMENTOS -->
     <div class="layer" id="layer3">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
             <div>
                 <h3 style="color: var(--primary); margin-top: 0;">Carga de Documentos Contables (PDF)</h3>
                 <p style="color: #64748B; font-size: 13px;">Sube los archivos PDF para ejecutar la auditoría de 3 vías en memoria y guardarla en el mes seleccionado:</p>
             </div>
-            <div id="uploadMonthBadge" style="background:#EDF3FA; color:#1B365D; padding:8px 14px; border-radius:6px; font-weight:700; font-size:13px;"></div>
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                <select id="uploadMesSelect" class="form-control" style="width:auto; min-width:170px; font-weight:700; color:#1B365D; border:1.5px solid #2980B9;" onchange="onUploadMonthChange(this.value)">
+                    <option value="ENERO 2026">ENERO 2026</option>
+                    <option value="FEBRERO 2026">FEBRERO 2026</option>
+                    <option value="MARZO 2026">MARZO 2026</option>
+                    <option value="ABRIL 2026">ABRIL 2026</option>
+                    <option value="MAYO 2026">MAYO 2026</option>
+                    <option value="JUNIO 2026">JUNIO 2026</option>
+                    <option value="JULIO 2026">JULIO 2026</option>
+                    <option value="AGOSTO 2026">AGOSTO 2026</option>
+                    <option value="SEPTIEMBRE 2026">SEPTIEMBRE 2026</option>
+                    <option value="OCTUBRE 2026">OCTUBRE 2026</option>
+                    <option value="NOVIEMBRE 2026">NOVIEMBRE 2026</option>
+                    <option value="DICIEMBRE 2026">DICIEMBRE 2026</option>
+                </select>
+                <div id="uploadMonthBadge" style="background:#EDF3FA; color:#1B365D; padding:8px 14px; border-radius:6px; font-weight:700; font-size:13px;"></div>
+            </div>
         </div>
 
         <form id="uploadForm">
@@ -1705,7 +1721,7 @@ SPA_HTML = """<!DOCTYPE html>
 
             <div style="margin-top: 20px; display: flex; justify-content: space-between; align-items: center;">
                 <button type="button" class="btn btn-back" onclick="goToLayer('layer2')">Volver</button>
-                <button type="button" class="btn btn-success" style="padding: 12px 35px;" onclick="processReconciliation()">EJECUTAR AUDITORÍA Y MOSTRAR PESTAÑAS</button>
+                <button type="button" id="btnProcesarAuditoria" class="btn btn-success" style="padding: 12px 35px;" onclick="processReconciliation()">EJECUTAR AUDITORÍA Y MOSTRAR PESTAÑAS</button>
             </div>
         </form>
     </div>
@@ -1988,7 +2004,7 @@ SPA_HTML = """<!DOCTYPE html>
         </div>
 
         <div style="margin-top: 25px;">
-            <button class="btn btn-back" onclick="goToLayer('layer3')">Cargar Nuevos Archivos</button>
+            <button class="btn btn-back" onclick="openUploadFromDashboard()">Cargar Nuevos Archivos / Siguiente Mes</button>
         </div>
     </div>
 
@@ -2002,14 +2018,121 @@ SPA_HTML = """<!DOCTYPE html>
     var activeGbFilter = 'TODOS';
     var activePendFilter = 'TODAS';
     var STORAGE_KEY = "CONCILIADOR_SAVED_MONTHS_V2";
+    var IDB_NAME = "ConciliadorAlltechDB_V1";
+    var IDB_STORE = "months";
+    var memoryMonthsMap = {};
+    var idbReadyPromise = null;
+
+    function openMonthsIDB() {
+        if (idbReadyPromise) return idbReadyPromise;
+        idbReadyPromise = new Promise(function(resolve) {
+            if (!window.indexedDB) { resolve(null); return; }
+            try {
+                var req = indexedDB.open(IDB_NAME, 1);
+                req.onupgradeneeded = function(e) {
+                    var db = e.target.result;
+                    if (!db.objectStoreNames.contains(IDB_STORE)) {
+                        db.createObjectStore(IDB_STORE);
+                    }
+                };
+                req.onsuccess = function(e) { resolve(e.target.result); };
+                req.onerror = function() { resolve(null); };
+            } catch (err) {
+                resolve(null);
+            }
+        });
+        return idbReadyPromise;
+    }
+
+    function idbPutMonth(key, val) {
+        return openMonthsIDB().then(function(db) {
+            if (!db) return;
+            return new Promise(function(resolve) {
+                try {
+                    var tx = db.transaction(IDB_STORE, "readwrite");
+                    tx.objectStore(IDB_STORE).put(val, key);
+                    tx.oncomplete = function(){ resolve(); };
+                    tx.onerror = function(){ resolve(); };
+                } catch (e) { resolve(); }
+            });
+        });
+    }
+
+    function idbDeleteMonth(key) {
+        return openMonthsIDB().then(function(db) {
+            if (!db) return;
+            return new Promise(function(resolve) {
+                try {
+                    var tx = db.transaction(IDB_STORE, "readwrite");
+                    tx.objectStore(IDB_STORE).delete(key);
+                    tx.oncomplete = function(){ resolve(); };
+                    tx.onerror = function(){ resolve(); };
+                } catch (e) { resolve(); }
+            });
+        });
+    }
+
+    function idbLoadAllMonths() {
+        return openMonthsIDB().then(function(db) {
+            if (!db) return {};
+            return new Promise(function(resolve) {
+                try {
+                    var tx = db.transaction(IDB_STORE, "readonly");
+                    var store = tx.objectStore(IDB_STORE);
+                    var res = {};
+                    var req = store.openCursor();
+                    req.onsuccess = function(e) {
+                        var cursor = e.target.result;
+                        if (cursor) {
+                            res[cursor.key] = cursor.value;
+                            cursor.continue();
+                        } else {
+                            resolve(res);
+                        }
+                    };
+                    req.onerror = function() { resolve({}); };
+                } catch (e) { resolve({}); }
+            });
+        });
+    }
+
+    function persistMapSafe(map) {
+        if (!map || typeof map !== 'object') return;
+        memoryMonthsMap = Object.assign({}, map);
+        lastMergedMap = memoryMonthsMap;
+        // Guardar cada mes en IndexedDB (sin límite de 5MB)
+        Object.keys(map).forEach(function(k) {
+            idbPutMonth(k, map[k]);
+        });
+        // Espejo opcional en localStorage solo si cabe (< 3.5 MB) para evitar QuotaExceededError
+        try {
+            var serialized = JSON.stringify(map);
+            if (serialized.length < 3500000) {
+                localStorage.setItem(STORAGE_KEY, serialized);
+            } else {
+                // Liberar localStorage para que nunca lance error de cuota; IndexedDB guarda todo sin límite
+                localStorage.removeItem(STORAGE_KEY);
+            }
+        } catch (e) {
+            try { localStorage.removeItem(STORAGE_KEY); } catch(e2){}
+        }
+    }
 
     function getSavedMonthsMap() {
+        if (memoryMonthsMap && Object.keys(memoryMonthsMap).length > 0) {
+            return Object.assign({}, memoryMonthsMap);
+        }
         try {
             var raw = localStorage.getItem(STORAGE_KEY);
-            return raw ? JSON.parse(raw) : {};
-        } catch (e) {
-            return {};
-        }
+            if (raw) {
+                var parsed = JSON.parse(raw);
+                if (parsed && typeof parsed === 'object') {
+                    memoryMonthsMap = Object.assign({}, parsed);
+                    return Object.assign({}, memoryMonthsMap);
+                }
+            }
+        } catch (e) {}
+        return {};
     }
 
     function saveCurrentAuditToMonth() {
@@ -2018,57 +2141,81 @@ SPA_HTML = """<!DOCTYPE html>
         auditData.mes_guardado = auditData.mes_guardado || currentMonth;
         auditData.updated_at = new Date().toLocaleString('es-CO');
         auditData.updated_ts = Date.now();
-        var map = getSavedMonthsMap();
-        map[key] = auditData;
+        memoryMonthsMap[key] = auditData;
+        lastMergedMap = memoryMonthsMap;
+        // Guardar inmediatamente en IndexedDB (alta capacidad, nunca se queda sin espacio)
+        idbPutMonth(key, auditData);
         try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+            var serialized = JSON.stringify(memoryMonthsMap);
+            if (serialized.length < 3500000) {
+                localStorage.setItem(STORAGE_KEY, serialized);
+            } else {
+                localStorage.removeItem(STORAGE_KEY);
+            }
         } catch (e) {
-            console.warn("Aviso localStorage:", e);
+            try { localStorage.removeItem(STORAGE_KEY); } catch(e2){}
         }
-        // Enviar TODOS los meses guardados en este navegador al servidor para que el celular y otras ventanas vean las 4+ carpetas completas
-        fetch("/sincronizar_meses", {
+        // Enviar SOLO el mes activo al servidor (/guardar_mes) para no saturar memoria ni red en Render
+        fetch("/guardar_mes", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ months: map })
-        })
-        .then(function(r){ return r.json(); })
-        .then(function(merged){
-            if (merged && typeof merged === 'object') {
-                lastMergedMap = merged;
-                try { localStorage.setItem(STORAGE_KEY, JSON.stringify(merged)); } catch(e){}
-            }
+            body: JSON.stringify({ key: key, data: auditData })
         })
         .catch(function(){});
 
         var badge = document.getElementById("saveStatusBadge");
         if (badge) {
-            badge.innerText = "💾 Guardado y Sincronizado en Nube (" + new Date().toLocaleTimeString('es-CO') + ")";
+            badge.innerText = "💾 Guardado (Sin límite) y Sincronizado (" + new Date().toLocaleTimeString('es-CO') + ")";
         }
     }
 
     function renderSavedMonthsList(showAlert) {
-        var map = getSavedMonthsMap();
         var syncBadge = document.getElementById("cloudSyncBadge");
         if (syncBadge) syncBadge.innerText = "🔄 Sincronizando con Nube / Celular...";
-        // Sincronización bidireccional: sube todos los meses de este navegador al servidor y descarga los del servidor
-        fetch("/sincronizar_meses", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ months: map })
-        })
-        .then(function(r){ return r.json(); })
-        .then(function(merged){
-            if (merged && typeof merged === 'object') {
-                try { localStorage.setItem(STORAGE_KEY, JSON.stringify(merged)); } catch(e){}
-                drawSavedMonthCards(merged);
-                var totCount = Object.keys(merged).length;
-                if (syncBadge) syncBadge.innerText = "☁️ Nube y Celular Sincronizados (" + totCount + " meses)";
-                if (showAlert) alert("✅ Sincronización exitosa: " + totCount + " meses están activos en el servidor Render. Ahora ya puedes abrirlos desde tu celular o cualquier otra ventana.");
-            }
-        })
-        .catch(function(){
-            drawSavedMonthCards(map);
-            if (syncBadge) syncBadge.innerText = "⚠️ Modo Local (Reintentando conexión...)";
+        idbLoadAllMonths().then(function(idbMap) {
+            var lsMap = {};
+            try {
+                var raw = localStorage.getItem(STORAGE_KEY);
+                if (raw) lsMap = JSON.parse(raw) || {};
+            } catch(e){}
+            var localMap = Object.assign({}, lsMap, idbMap, memoryMonthsMap);
+            memoryMonthsMap = localMap;
+            lastMergedMap = localMap;
+            drawSavedMonthCards(localMap);
+            // Consultar meses del servidor y combinar sin bloquear si hay muchos meses
+            fetch("/listar_meses")
+            .then(function(r){ return r.json(); })
+            .then(function(serverMap){
+                if (serverMap && typeof serverMap === 'object') {
+                    var combined = Object.assign({}, serverMap);
+                    var toPush = [];
+                    Object.keys(localMap).forEach(function(k) {
+                        var lv = localMap[k];
+                        var sv = serverMap[k];
+                        if (!sv || ((lv && lv.updated_ts || 0) > (sv && sv.updated_ts || 0))) {
+                            combined[k] = lv;
+                            toPush.push({ key: k, data: lv });
+                        }
+                    });
+                    persistMapSafe(combined);
+                    drawSavedMonthCards(combined);
+                    // Subir de a uno solo los meses locales más recientes que no estén en el servidor
+                    toPush.forEach(function(item) {
+                        fetch("/guardar_mes", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify(item)
+                        }).catch(function(){});
+                    });
+                    var totCount = Object.keys(combined).length;
+                    if (syncBadge) syncBadge.innerText = "☁️ Nube y Celular Sincronizados (" + totCount + " meses)";
+                    if (showAlert) alert("✅ Sincronización exitosa: " + totCount + " meses están activos en memoria extendida y en Render.");
+                }
+            })
+            .catch(function(){
+                drawSavedMonthCards(localMap);
+                if (syncBadge) syncBadge.innerText = "💾 Almacenamiento Local Extendido (" + Object.keys(localMap).length + " meses)";
+            });
         });
     }
 
@@ -2100,7 +2247,7 @@ SPA_HTML = """<!DOCTYPE html>
                 if (imported && typeof imported === 'object') {
                     var current = getSavedMonthsMap();
                     var combined = Object.assign({}, current, imported);
-                    localStorage.setItem(STORAGE_KEY, JSON.stringify(combined));
+                    persistMapSafe(combined);
                     renderSavedMonthsList(true);
                 }
             } catch (e) {
@@ -2111,28 +2258,11 @@ SPA_HTML = """<!DOCTYPE html>
         reader.readAsText(file);
     }
 
-    // Sincronizar automáticamente al cargar la página y cada 25 segundos para mantener despierto a Render y sincronizado el celular
+    // Cargar meses desde IndexedDB al iniciar y mantener despierto Render con /ping ligero (sin saturar la red)
     window.addEventListener("load", function(){
         renderSavedMonthsList(false);
         setInterval(function(){
-            var map = getSavedMonthsMap();
-            fetch("/sincronizar_meses", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ months: map })
-            })
-            .then(function(r){ return r.json(); })
-            .then(function(merged){
-                if (merged && typeof merged === 'object') {
-                    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(merged)); } catch(e){}
-                    if (document.getElementById("layer2").classList.contains("active")) {
-                        drawSavedMonthCards(merged);
-                    }
-                    var syncBadge = document.getElementById("cloudSyncBadge");
-                    if (syncBadge) syncBadge.innerText = "☁️ Nube y Celular Sincronizados (" + Object.keys(merged).length + " meses)";
-                }
-            })
-            .catch(function(){});
+            fetch("/ping").catch(function(){});
         }, 25000);
     });
 
@@ -2282,9 +2412,9 @@ SPA_HTML = """<!DOCTYPE html>
 
     function deleteSavedMonth(key) {
         if (!confirm("¿Deseas borrar el mes guardado '" + key + "'?")) return;
-        var map = getSavedMonthsMap();
-        delete map[key];
-        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(map)); } catch(e){}
+        delete memoryMonthsMap[key];
+        idbDeleteMonth(key);
+        persistMapSafe(memoryMonthsMap);
         fetch("/borrar_mes", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -2327,11 +2457,43 @@ SPA_HTML = """<!DOCTYPE html>
         drawSavedMonthCards(lastMergedMap);
     }
 
+    function resetUploadInputs() {
+        ["fileExt", "file1110", "file13", "file2"].forEach(function(fid){
+            var el = document.getElementById(fid);
+            if (el) el.value = "";
+        });
+        var btn = document.getElementById("btnProcesarAuditoria");
+        if (btn) {
+            btn.disabled = false;
+            btn.innerText = "EJECUTAR AUDITORÍA Y MOSTRAR PESTAÑAS";
+        }
+    }
+
+    function syncUploadBadge() {
+        var sel = document.getElementById("uploadMesSelect");
+        if (sel && currentMonth) sel.value = currentMonth;
+        var b = document.getElementById("uploadMonthBadge");
+        if (b) b.innerText = "📅 " + currentCompany + " | " + currentBank + " | " + currentMonth;
+    }
+
+    function onUploadMonthChange(val) {
+        currentMonth = val;
+        var mainSel = document.getElementById("mesSelect");
+        if (mainSel) mainSel.value = val;
+        syncUploadBadge();
+    }
+
     function goToUpload() {
         currentBank = document.getElementById("bancoSelect").value;
         currentMonth = document.getElementById("mesSelect").value;
-        var b = document.getElementById("uploadMonthBadge");
-        if (b) b.innerText = "📅 " + currentCompany + " | " + currentBank + " | " + currentMonth;
+        resetUploadInputs();
+        syncUploadBadge();
+        goToLayer('layer3');
+    }
+
+    function openUploadFromDashboard() {
+        resetUploadInputs();
+        syncUploadBadge();
         goToLayer('layer3');
     }
 
@@ -2373,7 +2535,7 @@ SPA_HTML = """<!DOCTYPE html>
             return fd;
         }
 
-        var btn = event.target;
+        var btn = document.getElementById("btnProcesarAuditoria") || (typeof event !== 'undefined' && event && event.target);
         btn.innerText = "Conectando con servidor y procesando PDFs...";
         btn.disabled = true;
 
