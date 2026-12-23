@@ -1682,7 +1682,19 @@ SPA_HTML = """<!DOCTYPE html>
             </div>
             <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
                 <select id="uploadMesSelect" class="form-control" style="width:auto; min-width:170px; font-weight:700; color:#1B365D; border:1.5px solid #2980B9;" onchange="onUploadMonthChange(this.value)">
-                    <option value="ENERO 2026">ENERO 2026</option>
+                    <option value="ENERO 2025">ENERO 2025</option>
+                    <option value="FEBRERO 2025">FEBRERO 2025</option>
+                    <option value="MARZO 2025">MARZO 2025</option>
+                    <option value="ABRIL 2025">ABRIL 2025</option>
+                    <option value="MAYO 2025">MAYO 2025</option>
+                    <option value="JUNIO 2025">JUNIO 2025</option>
+                    <option value="JULIO 2025">JULIO 2025</option>
+                    <option value="AGOSTO 2025">AGOSTO 2025</option>
+                    <option value="SEPTIEMBRE 2025">SEPTIEMBRE 2025</option>
+                    <option value="OCTUBRE 2025">OCTUBRE 2025</option>
+                    <option value="NOVIEMBRE 2025">NOVIEMBRE 2025</option>
+                    <option value="DICIEMBRE 2025">DICIEMBRE 2025</option>
+                    <option value="ENERO 2026" selected>ENERO 2026</option>
                     <option value="FEBRERO 2026">FEBRERO 2026</option>
                     <option value="MARZO 2026">MARZO 2026</option>
                     <option value="ABRIL 2026">ABRIL 2026</option>
@@ -1694,6 +1706,12 @@ SPA_HTML = """<!DOCTYPE html>
                     <option value="OCTUBRE 2026">OCTUBRE 2026</option>
                     <option value="NOVIEMBRE 2026">NOVIEMBRE 2026</option>
                     <option value="DICIEMBRE 2026">DICIEMBRE 2026</option>
+                    <option value="ENERO 2027">ENERO 2027</option>
+                    <option value="FEBRERO 2027">FEBRERO 2027</option>
+                    <option value="MARZO 2027">MARZO 2027</option>
+                    <option value="ABRIL 2027">ABRIL 2027</option>
+                    <option value="MAYO 2027">MAYO 2027</option>
+                    <option value="JUNIO 2027">JUNIO 2027</option>
                 </select>
                 <div id="uploadMonthBadge" style="background:#EDF3FA; color:#1B365D; padding:8px 14px; border-radius:6px; font-weight:700; font-size:13px;"></div>
             </div>
@@ -2058,6 +2076,20 @@ SPA_HTML = """<!DOCTYPE html>
         });
     }
 
+    function idbGetMonth(key) {
+        return openMonthsIDB().then(function(db) {
+            if (!db) return null;
+            return new Promise(function(resolve) {
+                try {
+                    var tx = db.transaction(IDB_STORE, "readonly");
+                    var req = tx.objectStore(IDB_STORE).get(key);
+                    req.onsuccess = function(e) { resolve(e.target.result || null); };
+                    req.onerror = function() { resolve(null); };
+                } catch (e) { resolve(null); }
+            });
+        });
+    }
+
     function idbDeleteMonth(key) {
         return openMonthsIDB().then(function(db) {
             if (!db) return;
@@ -2169,47 +2201,67 @@ SPA_HTML = """<!DOCTYPE html>
         }
     }
 
+    function pushMonthsSequentially(items, idx) {
+        if (!items || idx >= items.length) return Promise.resolve();
+        return fetch("/guardar_mes", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(items[idx])
+        }).catch(function(){}).then(function(){
+            return pushMonthsSequentially(items, idx + 1);
+        });
+    }
+
     function renderSavedMonthsList(showAlert) {
         var syncBadge = document.getElementById("cloudSyncBadge");
-        if (syncBadge) syncBadge.innerText = "🔄 Sincronizando con Nube / Celular...";
+        if (syncBadge) syncBadge.innerText = "🔄 Sincronizando índice ligero con Nube...";
         idbLoadAllMonths().then(function(idbMap) {
             var lsMap = {};
             try {
                 var raw = localStorage.getItem(STORAGE_KEY);
-                if (raw) lsMap = JSON.parse(raw) || {};
+                if (raw) {
+                    lsMap = JSON.parse(raw) || {};
+                    // Migrar a IndexedDB y liberar localStorage si ya existía
+                    Object.keys(lsMap).forEach(function(k){
+                        if (!idbMap[k]) { idbPutMonth(k, lsMap[k]); idbMap[k] = lsMap[k]; }
+                    });
+                }
             } catch(e){}
-            var localMap = Object.assign({}, lsMap, idbMap, memoryMonthsMap);
+            var localMap = Object.assign({}, idbMap, memoryMonthsMap);
             memoryMonthsMap = localMap;
             lastMergedMap = localMap;
             drawSavedMonthCards(localMap);
-            // Consultar meses del servidor y combinar sin bloquear si hay muchos meses
-            fetch("/listar_meses")
+            // Consultar SOLO el índice ligero (~2 KB) para soportar 50+ meses sin saturar RAM ni red
+            fetch("/listar_meses_resumen")
             .then(function(r){ return r.json(); })
-            .then(function(serverMap){
-                if (serverMap && typeof serverMap === 'object') {
-                    var combined = Object.assign({}, serverMap);
+            .then(function(serverIndex){
+                if (serverIndex && typeof serverIndex === 'object') {
+                    var combinedSummaries = Object.assign({}, serverIndex);
                     var toPush = [];
                     Object.keys(localMap).forEach(function(k) {
                         var lv = localMap[k];
-                        var sv = serverMap[k];
-                        if (!sv || ((lv && lv.updated_ts || 0) > (sv && sv.updated_ts || 0))) {
-                            combined[k] = lv;
-                            toPush.push({ key: k, data: lv });
+                        var sv = serverIndex[k];
+                        var lts = (lv && lv.updated_ts) || 0;
+                        var sts = (sv && sv.updated_ts) || 0;
+                        if (!sv || lts > sts) {
+                            combinedSummaries[k] = lv;
+                            if (lv && lv.partidas_pendientes !== undefined) {
+                                toPush.push({ key: k, data: lv });
+                            }
+                        } else if (!lv || sts > lts) {
+                            // El servidor tiene una versión más nueva: mostrar su resumen y descargar bajo demanda al abrir
+                            combinedSummaries[k] = sv;
+                        } else {
+                            combinedSummaries[k] = lv;
                         }
                     });
-                    persistMapSafe(combined);
-                    drawSavedMonthCards(combined);
-                    // Subir de a uno solo los meses locales más recientes que no estén en el servidor
-                    toPush.forEach(function(item) {
-                        fetch("/guardar_mes", {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify(item)
-                        }).catch(function(){});
-                    });
-                    var totCount = Object.keys(combined).length;
-                    if (syncBadge) syncBadge.innerText = "☁️ Nube y Celular Sincronizados (" + totCount + " meses)";
-                    if (showAlert) alert("✅ Sincronización exitosa: " + totCount + " meses están activos en memoria extendida y en Render.");
+                    lastMergedMap = combinedSummaries;
+                    drawSavedMonthCards(combinedSummaries);
+                    // Subir secuencialmente (de a 1) solo los meses locales más recientes
+                    pushMonthsSequentially(toPush, 0);
+                    var totCount = Object.keys(combinedSummaries).length;
+                    if (syncBadge) syncBadge.innerText = "☁️ Modo Alta Capacidad Activo (" + totCount + " meses archivados)";
+                    if (showAlert) alert("✅ Sincronización ligera exitosa: " + totCount + " meses archivados en modo de alta capacidad (sin límite de 5 MB).");
                 }
             })
             .catch(function(){
@@ -2220,21 +2272,23 @@ SPA_HTML = """<!DOCTYPE html>
     }
 
     function exportBackupJson() {
-        var map = getSavedMonthsMap();
-        var keys = Object.keys(map);
-        if (keys.length === 0) {
-            alert("No hay meses guardados para exportar.");
-            return;
-        }
-        var blob = new Blob([JSON.stringify(map, null, 2)], { type: "application/json" });
-        var url = URL.createObjectURL(blob);
-        var a = document.createElement("a");
-        a.href = url;
-        a.download = "Respaldo_Conciliaciones_PARMOR_ALLTECH.json";
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
+        idbLoadAllMonths().then(function(idbMap) {
+            var map = Object.assign({}, getSavedMonthsMap(), idbMap);
+            var keys = Object.keys(map);
+            if (keys.length === 0) {
+                alert("No hay meses guardados para exportar.");
+                return;
+            }
+            var blob = new Blob([JSON.stringify(map)], { type: "application/json" });
+            var url = URL.createObjectURL(blob);
+            var a = document.createElement("a");
+            a.href = url;
+            a.download = "Respaldo_Conciliaciones_PARMOR_ALLTECH.json";
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        });
     }
 
     function importBackupJson(inputEl) {
@@ -2370,8 +2424,8 @@ SPA_HTML = """<!DOCTYPE html>
         folderItems.forEach(function(entry){
             var d = entry.data;
             var kIdx = entry.idx;
-            var totPend = (d.partidas_pendientes || []).length;
-            var revPend = (d.partidas_pendientes || []).filter(function(p){ return p.estado_revision === 'CRUZADA_OPCION' || p.estado_revision === 'ANTICIPO_5PASOS' || p.estado_revision === 'MANUAL_REF'; }).length;
+            var totPend = (typeof d.tot_pend === 'number') ? d.tot_pend : (d.partidas_pendientes || []).length;
+            var revPend = (typeof d.rev_pend === 'number') ? d.rev_pend : (d.partidas_pendientes || []).filter(function(p){ return p.estado_revision === 'CRUZADA_OPCION' || p.estado_revision === 'ANTICIPO_5PASOS' || p.estado_revision === 'MANUAL_REF'; }).length;
             var card = document.createElement("div");
             card.className = "saved-month-card";
             card.innerHTML = "<div>" +
@@ -2389,16 +2443,41 @@ SPA_HTML = """<!DOCTYPE html>
         });
     }
     function openSavedMonth(key) {
-        var map = getSavedMonthsMap();
-        if (map[key]) {
-            loadSavedAuditData(map[key]);
-        } else {
-            fetch("/listar_meses")
+        var summary = lastMergedMap[key];
+        var summaryTs = (summary && summary.updated_ts) || 0;
+        idbGetMonth(key).then(function(localData) {
+            var localTs = (localData && localData.updated_ts) || 0;
+            if (localData && localData.partidas_pendientes !== undefined && localTs >= summaryTs) {
+                memoryMonthsMap[key] = localData;
+                loadSavedAuditData(localData);
+                return;
+            }
+            // Descargar SOLO este mes desde el servidor (/obtener_mes) para no sobrecargar memoria
+            fetch("/obtener_mes", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ key: key })
+            })
             .then(function(r){ return r.json(); })
-            .then(function(sMap){
-                if (sMap && sMap[key]) loadSavedAuditData(sMap[key]);
+            .then(function(fullData){
+                if (fullData && !fullData.error && fullData.partidas_pendientes !== undefined) {
+                    memoryMonthsMap[key] = fullData;
+                    idbPutMonth(key, fullData);
+                    loadSavedAuditData(fullData);
+                } else if (localData && localData.partidas_pendientes !== undefined) {
+                    loadSavedAuditData(localData);
+                } else {
+                    alert("No se pudo abrir el mes '" + key + "'. Si Render reinició su disco temporal, vuelve a importar tu respaldo (.json) o carga nuevamente el mes.");
+                }
+            })
+            .catch(function(){
+                if (localData && localData.partidas_pendientes !== undefined) {
+                    loadSavedAuditData(localData);
+                } else {
+                    alert("Error de conexión al abrir '" + key + "'. Intenta de nuevo en unos segundos.");
+                }
             });
-        }
+        });
     }
 
     function loadSavedAuditData(data) {
@@ -4196,29 +4275,128 @@ def build_master_workbook_stream(empresa: str, banco: str, rec: ReconcilerCore) 
     out_stream.seek(0)
     return out_stream
 
-# Archivo local de respaldo automático en servidor
+# Almacenamiento escalable por mes (comprimido .json.gz) + índice ligero (~2 KB) para soportar 100+ meses sin saturar RAM en Render
+import gzip
+import hashlib
+
 CLOUD_STORE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "conciliaciones_guardadas_cloud.json")
+CLOUD_STORE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "saved_months_cloud")
+CLOUD_INDEX_FILE = os.path.join(CLOUD_STORE_DIR, "index.json")
 
-def load_server_saved_months() -> dict:
-    global SESSION_CACHE
-    if 'saved_months' not in SESSION_CACHE:
-        SESSION_CACHE['saved_months'] = {}
-        if os.path.exists(CLOUD_STORE_FILE):
-            try:
-                with open(CLOUD_STORE_FILE, 'r', encoding='utf-8') as f:
-                    SESSION_CACHE['saved_months'] = json.load(f)
-            except Exception:
-                SESSION_CACHE['saved_months'] = {}
-    return SESSION_CACHE['saved_months']
+def _ensure_cloud_dir():
+    os.makedirs(CLOUD_STORE_DIR, exist_ok=True)
 
-def save_server_saved_months(store: dict):
-    global SESSION_CACHE
-    SESSION_CACHE['saved_months'] = store
+def _month_file_path(key: str) -> str:
+    h = hashlib.sha1(key.encode("utf-8", errors="ignore")).hexdigest()
+    return os.path.join(CLOUD_STORE_DIR, f"{h}.json.gz")
+
+def build_month_summary(month_data: dict) -> dict:
+    if not isinstance(month_data, dict):
+        return {}
+    pends = month_data.get("partidas_pendientes")
+    tot_pend = len(pends) if isinstance(pends, list) else int(month_data.get("tot_pend", 0) or 0)
+    rev_pend = (
+        sum(1 for p in pends if isinstance(p, dict) and p.get("estado_revision") in ("CRUZADA_OPCION", "ANTICIPO_5PASOS", "MANUAL_REF"))
+        if isinstance(pends, list) else int(month_data.get("rev_pend", 0) or 0)
+    )
+    return {
+        "empresa": month_data.get("empresa", "PARMOR SAS"),
+        "banco": month_data.get("banco", "BANCOLOMBIA"),
+        "num_cuenta": month_data.get("num_cuenta", "S/N"),
+        "mes_guardado": month_data.get("mes_guardado", "ENERO 2026"),
+        "periodo": month_data.get("periodo", ""),
+        "saldo_extracto": month_data.get("saldo_extracto", 0),
+        "total_movimientos": month_data.get("total_movimientos", 0),
+        "tot_pend": tot_pend,
+        "rev_pend": rev_pend,
+        "updated_at": month_data.get("updated_at", ""),
+        "updated_ts": month_data.get("updated_ts", 0),
+    }
+
+def _migrate_legacy_cloud_store():
+    _ensure_cloud_dir()
+    if os.path.exists(CLOUD_STORE_FILE) and not os.path.exists(CLOUD_INDEX_FILE):
+        try:
+            with open(CLOUD_STORE_FILE, "r", encoding="utf-8") as f:
+                legacy = json.load(f)
+            if isinstance(legacy, dict):
+                idx = {}
+                for k, v in legacy.items():
+                    if isinstance(v, dict):
+                        with gzip.open(_month_file_path(k), "wt", encoding="utf-8", compresslevel=6) as gz:
+                            json.dump(v, gz, ensure_ascii=False)
+                        idx[k] = build_month_summary(v)
+                with open(CLOUD_INDEX_FILE, "w", encoding="utf-8") as f:
+                    json.dump(idx, f, ensure_ascii=False)
+            del legacy
+        except Exception:
+            pass
+
+def load_server_index() -> dict:
+    _migrate_legacy_cloud_store()
+    if os.path.exists(CLOUD_INDEX_FILE):
+        try:
+            with open(CLOUD_INDEX_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+def _save_server_index(idx: dict):
+    _ensure_cloud_dir()
     try:
-        with open(CLOUD_STORE_FILE, 'w', encoding='utf-8') as f:
-            json.dump(store, f, ensure_ascii=False)
+        with open(CLOUD_INDEX_FILE, "w", encoding="utf-8") as f:
+            json.dump(idx, f, ensure_ascii=False)
     except Exception:
         pass
+
+def save_single_month_server(key: str, data: dict):
+    _migrate_legacy_cloud_store()
+    _ensure_cloud_dir()
+    try:
+        with gzip.open(_month_file_path(key), "wt", encoding="utf-8", compresslevel=6) as gz:
+            json.dump(data, gz, ensure_ascii=False)
+        idx = load_server_index()
+        idx[key] = build_month_summary(data)
+        _save_server_index(idx)
+    except Exception:
+        pass
+
+def load_single_month_server(key: str):
+    _migrate_legacy_cloud_store()
+    fpath = _month_file_path(key)
+    if os.path.exists(fpath):
+        try:
+            with gzip.open(fpath, "rt", encoding="utf-8") as gz:
+                return json.load(gz)
+        except Exception:
+            return None
+    return None
+
+def delete_single_month_server(key: str):
+    _migrate_legacy_cloud_store()
+    fpath = _month_file_path(key)
+    try:
+        if os.path.exists(fpath):
+            os.remove(fpath)
+    except Exception:
+        pass
+    idx = load_server_index()
+    if key in idx:
+        del idx[key]
+        _save_server_index(idx)
+
+def load_server_saved_months() -> dict:
+    # Compatibilidad heredada: devuelve índice ligero si hay muchos meses, o carga bajo demanda
+    return load_server_index()
+
+def save_server_saved_months(store: dict):
+    if not isinstance(store, dict):
+        return
+    for k, v in store.items():
+        if isinstance(v, dict) and "partidas_pendientes" in v:
+            save_single_month_server(k, v)
 
 def count_reviewed_items(month_data: dict) -> int:
     if not isinstance(month_data, dict):
@@ -4522,9 +4700,9 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(raw_html)
         elif clean_path == '/ping':
             self._send_json(200, {"ok": True})
-        elif clean_path == '/listar_meses':
-            saved = load_server_saved_months()
-            self._send_json(200, saved)
+        elif clean_path in ('/listar_meses_resumen', '/listar_meses'):
+            saved_idx = load_server_index()
+            self._send_json(200, saved_idx)
         elif clean_path == '/descargar_excel':
             if 'last_workbook' not in SESSION_CACHE and 'last_audit_data' in SESSION_CACHE:
                 try:
@@ -4562,16 +4740,30 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
             except Exception as e:
                 self._send_json(400, {"error": str(e)})
             return
-        elif clean_path == '/guardar_mes':
+        elif clean_path == '/obtener_mes':
             try:
                 clen = int(self.headers.get('Content-Length', 0))
+                body = json.loads(self.rfile.read(clen).decode('utf-8')) if clen > 0 else {}
+                key = body.get('key')
+                data = load_single_month_server(key) if key else None
+                if data is not None:
+                    self._send_json(200, data)
+                else:
+                    self._send_json(404, {"error": "Mes no encontrado en servidor"})
+            except Exception as e:
+                self._send_json(400, {"error": str(e)})
+            return
+        elif clean_path == '/guardar_mes':
+            try:
+                import gc
+                clen = int(self.headers.get('Content-Length', 0))
                 body = json.loads(self.rfile.read(clen).decode('utf-8'))
-                store = load_server_saved_months()
                 if body.get('key') and body.get('data'):
-                    store[body['key']] = body['data']
-                    save_server_saved_months(store)
-                    SESSION_CACHE['last_audit_data'] = body['data']
+                    save_single_month_server(body['key'], body['data'])
                     SESSION_CACHE.pop('last_workbook', None)
+                    SESSION_CACHE.pop('last_audit_data', None)
+                del body
+                gc.collect()
                 self._send_json(200, {"ok": True})
             except Exception as e:
                 self._send_json(400, {"error": str(e)})
@@ -4580,10 +4772,8 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
             try:
                 clen = int(self.headers.get('Content-Length', 0))
                 body = json.loads(self.rfile.read(clen).decode('utf-8'))
-                store = load_server_saved_months()
-                if body.get('key') in store:
-                    del store[body['key']]
-                    save_server_saved_months(store)
+                if body.get('key'):
+                    delete_single_month_server(body['key'])
                 self._send_json(200, {"ok": True})
             except Exception as e:
                 self._send_json(400, {"error": str(e)})
@@ -4607,6 +4797,11 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
         elif clean_path == '/procesar_json':
             try:
                 import gc
+                # Liberar caché previa antes de leer los 4 PDFs para disponer del máximo de RAM en Render
+                SESSION_CACHE.pop('last_workbook', None)
+                SESSION_CACHE.pop('last_audit_data', None)
+                SESSION_CACHE.pop('saved_months', None)
+                gc.collect()
                 content_type = self.headers.get('Content-Type', '')
                 content_length = int(self.headers.get('Content-Length', 0))
                 body_data = self.rfile.read(content_length)
